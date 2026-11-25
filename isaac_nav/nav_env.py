@@ -92,6 +92,10 @@ class NavEnvCfg(DirectRLEnvCfg):
     height_band: float = 0.5        # hit points kept within this many metres of the drone's height
     ground_z: float = 0.15          # hit points at or below this height are ground
     camera_self_radius: float = 0.3  # hit points this close to the drone's center are its own airframe
+    # Camera mode also computes the exact geometry readings, which only diagnostics read.
+    # False skips that and leaves last_geometry_readings None, which eval_core.py and
+    # camera_debug.py cannot handle, so only training turns it off.
+    geometry_readings: bool = True
 
     obstacle_height: float = 4.0
     # Crash rules beyond the 2D one (center within DRONE_RADIUS of a surface).
@@ -293,14 +297,21 @@ class NavEnv(DirectRLEnv):
         offset), with the readings replaced by the camera's in camera mode and the velocity appended."""
         bk = self.book
         bk.pos, bk.yaw = pos[:, :2].clone(), yaw.clone()
-        obs, dist = bk._get_obs()
-        state = obs["dqn_state"]
-        nr = bk.num_readings
-        self.last_geometry_readings = state[:, :nr].clone()
+        cam = None
         if self.sensor == "camera" and self.num_obstacles > 0:
             cam = self._camera_readings(pos, yaw)
             self.last_camera_readings = cam
-            state = torch.cat([cam, state[:, nr:]], dim=-1)
+        if cam is not None and not self.cfg.geometry_readings:
+            obs, dist = bk._get_obs(readings=cam)
+            state = obs["dqn_state"]
+            self.last_geometry_readings = None
+        else:
+            obs, dist = bk._get_obs()
+            state = obs["dqn_state"]
+            nr = bk.num_readings
+            self.last_geometry_readings = state[:, :nr].clone()
+            if cam is not None:
+                state = torch.cat([cam, state[:, nr:]], dim=-1)
         if self.dqn_cfg.obs_velocity:
             state = torch.cat([state, vel_body], dim=-1)
         return state, dist

@@ -228,7 +228,9 @@ class DroneNav2DEnv:
         obs_dict, _dist = self._get_obs()  # discard dist here; step() re-derives it
         return obs_dict, {}
 
-    def _get_obs(self):
+    def _get_obs(self, readings=None):
+        """readings (N, num_readings), when given, stands in for the distance readings, which are then
+        neither computed nor clamped to sensor_min_range."""
         rel = self.target - self.pos  # (N, 2) world-frame offset to target
         dist = torch.norm(rel, dim=-1)
         # Rotate the world-frame offset into the body frame to get dx, dy
@@ -239,7 +241,9 @@ class DroneNav2DEnv:
 
         obstacles = (self.obstacle_xy[:, :NUM_CYLINDERS], self._circle_r,
                      self.obstacle_xy[:, NUM_CYLINDERS:], self._box_half)
-        if self.distance_mode == "coords":
+        if readings is not None:
+            d = readings
+        elif self.distance_mode == "coords":
             if self.num_obstacles == 0:
                 d = torch.zeros(self.num_envs, 3 * self.k_nearest, device=self.device)
             else:
@@ -253,7 +257,7 @@ class DroneNav2DEnv:
                                           sectors=self.sectors)
         else:
             d = camera_readings(self.pos, self.yaw, *obstacles)
-        if self.cfg.sensor_min_range > 0 and self.distance_mode != "coords":
+        if readings is None and self.cfg.sensor_min_range > 0 and self.distance_mode != "coords":
             d = d.clamp(min=self.cfg.sensor_min_range)
 
         state = torch.cat([d, self.prev_action, self.pose_delta, dx.unsqueeze(-1), dy.unsqueeze(-1)], dim=-1)
@@ -546,8 +550,8 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
             self.cmd_buf[env_ids] = 0.0
             self._draw_dynamics(env_ids)
 
-    def _get_obs(self):
-        obs, dist = super()._get_obs()
+    def _get_obs(self, readings=None):
+        obs, dist = super()._get_obs(readings)
         if self.obs_velocity:
             c, s = torch.cos(self.yaw), torch.sin(self.yaw)
             body = torch.stack([self.vel[:, 0] * c + self.vel[:, 1] * s, -self.vel[:, 0] * s + self.vel[:, 1] * c], dim=-1)

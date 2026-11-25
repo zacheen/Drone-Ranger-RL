@@ -61,7 +61,7 @@ def log(msg):
     log_file.flush()
 
 
-env = make_env(cfg, args.num_envs, args.num_obstacles, sensor=args.sensor, seed=args.seed)
+env = make_env(cfg, args.num_envs, args.num_obstacles, sensor=args.sensor, seed=args.seed, geometry_readings=False)
 log("=" * 70)
 log(f"[ISAAC DQN] num_envs={args.num_envs} num_obstacles={args.num_obstacles} sensor={args.sensor} "
     f"state_dim={env.state_dim} episodes={args.num_episodes} resume_from={args.resume_from}")
