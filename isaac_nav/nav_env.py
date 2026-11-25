@@ -40,7 +40,6 @@ from isaaclab.sim.spawners.from_files import GroundPlaneCfg, spawn_ground_plane
 from isaaclab.utils import configclass
 from isaaclab.utils.math import euler_xyz_from_quat, quat_mul, wrap_to_pi
 from isaaclab_assets.robots.arl_robot_1 import ARL_ROBOT_1_CFG
-from isaaclab_contrib.assets import Multirotor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "dqn_2d_standalone_oscillation"))
@@ -52,6 +51,7 @@ from dqn_2d_env import (  # noqa: E402
     SENSOR_HALF_FOV, CAMERA_BINS, CYLINDER_RADII, DroneNav2DEnv)
 from obstacle_geometry import obstacle_surface_distance  # noqa: E402
 from depth_bins import depth_to_bins, pixel_rays, quat_mul, quat_rotate  # noqa: E402
+from graphed_multirotor import GraphedMultirotor  # noqa: E402
 
 SENSORS = ("camera", "geometry")
 # Camera mount in the body frame, ROS convention (x right, y down, z forward = body x).
@@ -101,6 +101,8 @@ class NavEnvCfg(DirectRLEnvCfg):
     # Capture bakes in the controller gains, limits and flight_height, so changing them afterwards has
     # no effect on the graph path.
     controller_cuda_graph: bool = True
+    # The same for Isaac Lab's thruster model and thrust mixing, see graphed_multirotor.py.
+    actuator_cuda_graph: bool = True
 
     obstacle_height: float = 4.0
     # Crash rules beyond the 2D one (center within DRONE_RADIUS of a surface).
@@ -168,7 +170,8 @@ class NavEnv(DirectRLEnv):
         robot_cfg = ARL_ROBOT_1_CFG.replace(prim_path="/World/envs/env_.*/Robot")
         robot_cfg.actuators["thrusters"].dt = self.cfg.sim.dt
         robot_cfg.init_state.pos = (0.0, 0.0, self.cfg.flight_height)
-        self._robot = Multirotor(robot_cfg)
+        self._robot = GraphedMultirotor(robot_cfg)
+        self._robot.use_cuda_graph = self.cfg.actuator_cuda_graph
         self.scene.articulations["robot"] = self._robot
 
         self._camera = TiledCamera(TiledCameraCfg(
