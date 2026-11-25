@@ -96,6 +96,11 @@ class NavEnvCfg(DirectRLEnvCfg):
     # False skips that and leaves last_geometry_readings None, which eval_core.py and
     # camera_debug.py cannot handle, so only training turns it off.
     geometry_readings: bool = True
+    # Replay the controller's tensor math as one CUDA graph per physics step.
+    # False runs it eagerly, as a CPU device and physics_trace always do.
+    # Capture bakes in the controller gains, limits and flight_height, so changing them afterwards has
+    # no effect on the graph path.
+    controller_cuda_graph: bool = True
 
     obstacle_height: float = 4.0
     # Crash rules beyond the 2D one (center within DRONE_RADIUS of a surface).
@@ -154,6 +159,9 @@ class NavEnv(DirectRLEnv):
         self.last_geometry_readings = None
         self.last_camera_readings = None
         self.physics_trace = None  # set to a list to record (time, env 0 state) every physics step
+        self._controller_graph = None
+        self._eager_controller_calls = 0
+        self._graph_pose = self._graph_vel = self._graph_ang_vel_b = self._graph_targets = None
 
     # ── scene ────────────────────────────────────────────────────────────────────────────────────────
     def _setup_scene(self):
@@ -205,8 +213,9 @@ class NavEnv(DirectRLEnv):
         """Decode the raw action exactly as the 2D env does, and record the chosen action for the state."""
         self._actions = actions.clone()
         cfg = self.dqn_cfg
-        self._vx_cmd = ((torch.tanh(actions[:, 0]) + 1.0) / 2.0) * cfg.max_xy_vel
-        self._yaw_rate_cmd = torch.tanh(actions[:, 2]) * cfg.max_yaw_rate
+        # Written in place, since the controller graph reads these buffers by address.
+        self._vx_cmd.copy_(((torch.tanh(actions[:, 0]) + 1.0) / 2.0) * cfg.max_xy_vel)
+        self._yaw_rate_cmd.copy_(torch.tanh(actions[:, 2]) * cfg.max_yaw_rate)
         turn = torch.sign(self._yaw_rate_cmd)
         speed = (self._vx_cmd.unsqueeze(-1) - self._speeds).abs().argmin(dim=-1)
         self._chosen_prev_action = torch.cat([
@@ -214,19 +223,82 @@ class NavEnv(DirectRLEnv):
             torch.nn.functional.one_hot(speed, len(SPEED_FRACTIONS)).float()], dim=-1)
 
     def _apply_action(self):
-        """Cascaded velocity -> attitude -> thrust controller, as in the earlier Isaac env: forward speed
-        along the heading, a climb rate that holds flight_height, and a slew-limited yaw rate."""
-        d, c = self._robot.data, self.cfg
+        d = self._robot.data
+        if (self.physics_trace is None and self.cfg.controller_cuda_graph
+                and torch.device(self.device).type == "cuda"):
+            targets = self._replay_controller(d)
+        else:
+            targets, cy, sy = self._controller(d.root_pos_w, d.root_quat_w, d.root_lin_vel_w, d.root_ang_vel_b)
+        self._robot.set_thrust_target(targets)
+
+        if self.physics_trace is not None:
+            vel = d.root_lin_vel_w
+            self.physics_trace.append(torch.stack([
+                vel[:, 0] * cy + vel[:, 1] * sy,     # forward speed
+                -vel[:, 0] * sy + vel[:, 1] * cy,    # left speed
+                d.root_ang_vel_b[:, 2],              # yaw rate
+                d.root_pos_w[:, 2],                  # height
+                self._vx_cmd, self._yaw_rate_cmd,
+            ], dim=-1).detach().cpu())
+
+    def _replay_controller(self, d):
+        """_controller through a CUDA graph. The first physics steps run eagerly so every TorchScript
+        helper has settled on its optimized plan before capture, and the graph then replays that plan."""
+        if self._controller_graph is None:
+            if self._eager_controller_calls < self.cfg.decimation:
+                self._eager_controller_calls += 1
+                return self._controller(d.root_pos_w, d.root_quat_w, d.root_lin_vel_w, d.root_ang_vel_b)[0]
+            self._capture_controller(d)
+        self._graph_pose.copy_(d.root_link_pose_w)
+        self._graph_vel.copy_(d.root_com_vel_w)
+        self._graph_ang_vel_b.copy_(d.root_ang_vel_b)
+        # replay() launches on the current device's stream, which must be this env's.
+        with torch.cuda.device(self.device):
+            self._controller_graph.replay()
+        return self._graph_targets
+
+    def _capture_controller(self, d):
+        # The inputs are staged in buffers laid out like Isaac Lab's own (pose (N, 7), velocity (N, 6)), so
+        # the captured kernels see the same strides as the eager ones. Isaac replaces its pose tensor on
+        # every refresh, which is why the graph cannot read Isaac's buffers directly.
+        self._graph_pose = d.root_link_pose_w.clone()
+        self._graph_vel = d.root_com_vel_w.clone()
+        self._graph_ang_vel_b = d.root_ang_vel_b.clone()
+        args = (self._graph_pose[:, :3], self._graph_pose[:, 3:7], self._graph_vel[:, :3], self._graph_ang_vel_b)
+        # Warm-up advances the yaw slew state, so it is put back before the first replay.
+        saved_yaw_rate = self._applied_yaw_rate.clone()
+        # The explicit device and stream keep capture on this env's GPU. torch.cuda.graph's default
+        # capture stream is created once per process, on whichever device was current then.
+        with torch.cuda.device(self.device):
+            side = torch.cuda.Stream()
+            side.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(side):
+                for _ in range(3):
+                    self._controller(*args)
+            torch.cuda.current_stream().wait_stream(side)
+            self._applied_yaw_rate.copy_(saved_yaw_rate)
+            graph = torch.cuda.CUDAGraph()
+            # thread_local, since PhysX and Kit make CUDA calls from their own threads during capture.
+            with torch.cuda.graph(graph, stream=side, capture_error_mode="thread_local"):
+                self._graph_targets = self._controller(*args)[0]
+        self._controller_graph = graph
+
+    def _controller(self, pos_w, quat, lin_vel_w, ang_vel_b):
+        """Cascaded velocity -> attitude -> thrust controller: forward speed
+        along the heading, a climb rate that holds flight_height, and a slew-limited yaw rate.
+
+        Pure tensor math with no host sync, so it can be captured. It reads the command buffers, updates
+        the yaw slew state in place and returns the clamped rotor thrusts with the heading's cos and sin."""
+        c = self.cfg
         yaw_rate = torch.clamp(self._yaw_rate_cmd, self._applied_yaw_rate - c.max_yaw_rate_delta,
                                self._applied_yaw_rate + c.max_yaw_rate_delta)
-        self._applied_yaw_rate = yaw_rate
-        vz_cmd = torch.clamp(c.altitude_hold_kp * (c.flight_height - d.root_pos_w[:, 2]), -c.max_z_vel, c.max_z_vel)
+        self._applied_yaw_rate.copy_(yaw_rate)
+        vz_cmd = torch.clamp(c.altitude_hold_kp * (c.flight_height - pos_w[:, 2]), -c.max_z_vel, c.max_z_vel)
 
-        quat = d.root_quat_w
         yaw = wrap_to_pi(euler_xyz_from_quat(quat)[2])
         cy, sy = torch.cos(yaw), torch.sin(yaw)
         v_cmd = torch.stack([self._vx_cmd * cy, self._vx_cmd * sy, vz_cmd], dim=-1)
-        a_fb = torch.clamp((v_cmd - d.root_lin_vel_w) * c.vel_ctrl_kp, -c.max_accel, c.max_accel)
+        a_fb = torch.clamp((v_cmd - lin_vel_w) * c.vel_ctrl_kp, -c.max_accel, c.max_accel)
         a_des = a_fb.clone()
         a_des[:, 2] += self._g
         f_des = self._mass * a_des
@@ -244,23 +316,13 @@ class NavEnv(DirectRLEnv):
         q_err = quat_mul(q_conj, q_des)
         sign = torch.where(q_err[:, :1] < 0, -torch.ones_like(q_err[:, :1]), torch.ones_like(q_err[:, :1]))
         att_err = 2.0 * sign * q_err[:, 1:]
-        w = d.root_ang_vel_b
+        w = ang_vel_b
         max_torque = 0.13 * 3.0
         tau_roll = torch.clamp(c.att_ctrl_kp * att_err[:, 0] - c.att_ctrl_kd * w[:, 0], -max_torque, max_torque)
         tau_pitch = torch.clamp(c.att_ctrl_kp * att_err[:, 1] - c.att_ctrl_kd * w[:, 1], -max_torque, max_torque)
         tau_yaw = c.yaw_rate_ctrl_kp * (yaw_rate - w[:, 2])
         wrench = torch.stack([thrust, tau_roll, tau_pitch, tau_yaw], dim=-1)
-        self._robot.set_thrust_target(torch.clamp(wrench @ self._alloc_inv.T, 0.0, 6.0))
-
-        if self.physics_trace is not None:
-            vel = d.root_lin_vel_w
-            self.physics_trace.append(torch.stack([
-                vel[:, 0] * cy + vel[:, 1] * sy,     # forward speed
-                -vel[:, 0] * sy + vel[:, 1] * cy,    # left speed
-                w[:, 2],                             # yaw rate
-                d.root_pos_w[:, 2],                  # height
-                self._vx_cmd, self._yaw_rate_cmd,
-            ], dim=-1).detach().cpu())
+        return torch.clamp(wrench @ self._alloc_inv.T, 0.0, 6.0), cy, sy
 
     # ── state, reward, termination ───────────────────────────────────────────────────────────────────
     def _pose(self):
