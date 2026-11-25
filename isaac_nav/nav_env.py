@@ -486,17 +486,18 @@ def _rotmat_to_quat(R):
     m10, m11, m12 = R[:, 1, 0], R[:, 1, 1], R[:, 1, 2]
     m20, m21, m22 = R[:, 2, 0], R[:, 2, 1], R[:, 2, 2]
     tr = m00 + m11 + m22
-    q = torch.zeros(R.shape[0], 4, device=R.device)
+    # Branches are picked with torch.where, not boolean-mask writes, because a mask index on CUDA calls
+    # nonzero() and syncs with the host, and this runs on every physics step.
     c1 = tr > 0
     s = torch.sqrt(torch.clamp(tr + 1.0, min=1e-8)) * 2
-    q[c1] = torch.stack([0.25 * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s], dim=-1)[c1]
+    q1 = torch.stack([0.25 * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s], dim=-1)
     c2 = ~c1 & (m00 >= m11) & (m00 >= m22)
     s = torch.sqrt(torch.clamp(1.0 + m00 - m11 - m22, min=1e-8)) * 2
-    q[c2] = torch.stack([(m21 - m12) / s, 0.25 * s, (m01 + m10) / s, (m02 + m20) / s], dim=-1)[c2]
+    q2 = torch.stack([(m21 - m12) / s, 0.25 * s, (m01 + m10) / s, (m02 + m20) / s], dim=-1)
     c3 = ~c1 & ~c2 & (m11 >= m22)
     s = torch.sqrt(torch.clamp(1.0 + m11 - m00 - m22, min=1e-8)) * 2
-    q[c3] = torch.stack([(m02 - m20) / s, (m01 + m10) / s, 0.25 * s, (m12 + m21) / s], dim=-1)[c3]
-    c4 = ~c1 & ~c2 & ~c3
+    q3 = torch.stack([(m02 - m20) / s, (m01 + m10) / s, 0.25 * s, (m12 + m21) / s], dim=-1)
     s = torch.sqrt(torch.clamp(1.0 + m22 - m00 - m11, min=1e-8)) * 2
-    q[c4] = torch.stack([(m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, 0.25 * s], dim=-1)[c4]
+    q4 = torch.stack([(m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, 0.25 * s], dim=-1)
+    q = torch.where(c1[:, None], q1, torch.where(c2[:, None], q2, torch.where(c3[:, None], q3, q4)))
     return q / (torch.norm(q, dim=-1, keepdim=True) + 1e-8)
