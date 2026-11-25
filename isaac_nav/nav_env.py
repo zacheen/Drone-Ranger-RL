@@ -149,6 +149,7 @@ class NavEnv(DirectRLEnv):
         # Filled every step for training and diagnostics.
         self.pre_reset_state = {}
         self._pre_state = torch.zeros(n, self.state_dim, device=dev)
+        self._pre_state_current = False  # True while the _pre_state built by _get_dones has not been invalidated by a reset
         self._reward_inputs = None
         self.last_geometry_readings = None
         self.last_camera_readings = None
@@ -358,6 +359,7 @@ class NavEnv(DirectRLEnv):
         travel_speed = (pos[:, :2] - pos_before).norm(dim=-1) / DT
         self._reward_inputs = (dist, reached, crashed, travel_speed, surface,
                                state[:, :bk.num_readings].min(dim=-1).values, dist_before)
+        self._pre_state_current = True
         return terminated, truncated
 
     def _get_rewards(self):
@@ -368,6 +370,10 @@ class NavEnv(DirectRLEnv):
         return reward
 
     def _get_observations(self):
+        # Reuse the state _get_dones built unless a reset followed it. Interval events run in between and
+        # can move things, so any configured event forces a rebuild.
+        if self._pre_state_current and not self.cfg.events:
+            return {"policy": self._pre_state.clone()}
         pos, yaw, vel_body = self._pose()
         # An env reset on this step starts from the pose _reset_idx wrote, at rest; take it from the book
         # rather than from simulator buffers that may not show the write until the next physics step.
@@ -384,6 +390,7 @@ class NavEnv(DirectRLEnv):
     # ── reset ────────────────────────────────────────────────────────────────────────────────────────
     def _reset_idx(self, env_ids):
         super()._reset_idx(env_ids)
+        self._pre_state_current = False
         if self.book is None:
             return
         if not torch.is_tensor(env_ids):
