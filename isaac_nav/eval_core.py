@@ -11,10 +11,12 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "dqn_2d_standalone_oscillation"))
+sys.path.insert(0, HERE)
 
 from dqn_action_space import discrete_action_to_continuous  # noqa: E402
 from dqn_2d_env import OUTCOMES  # noqa: E402
 from eval_inertia import GAP_WIDTH, NARROW, gap_width  # noqa: E402
+from crash_causes import CRASH_CAUSES  # noqa: E402
 
 
 def evaluate(env, q_net, cfg, rounds=1, log=print):
@@ -56,16 +58,13 @@ def evaluate(env, q_net, cfg, rounds=1, log=print):
                     if outs[i] == "contact_crash":
                         if "speed" in pre:
                             hit_speed.append(float(pre["speed"][i]))
-                        kind = "obstacle (geometric)"
-                        if "surface_dist" in pre and float(pre["surface_dist"][i]) >= 0.2:
-                            if "height" in pre and not 0.3 <= float(pre["height"][i]) <= 2.5:
-                                kind = "altitude"
-                            elif "contact" in pre and bool(pre["contact"][i]):
-                                kind = "physical contact only"
-                                contact_surface.append(float(pre["surface_dist"][i]))
-                            else:
-                                kind = "tilt"
-                        crash_kinds[kind] += 1
+                        causes = [k for k in CRASH_CAUSES if k in pre and bool(pre[k][i])]
+                        if not causes:  # the 2D env records no causes, and contact is its only crash
+                            causes = ["crash_surface"]
+                        for k in causes:
+                            crash_kinds[k] += 1
+                        if "crash_contact" in causes and "crash_surface" not in causes:
+                            contact_surface.append(float(pre["surface_dist"][i]))
                 finished |= done
             if finished.all():
                 break
@@ -84,7 +83,8 @@ def evaluate(env, q_net, cfg, rounds=1, log=print):
     for k in OUTCOMES:
         log(f"  {k:<14} {pct(totals[k], total)}  ({totals[k]})")
     if crash_kinds:
-        log("  crash kinds: " + ", ".join(f"{k} {v}" for k, v in crash_kinds.most_common()))
+        log("  crash causes (a crash can count under several): "
+            + ", ".join(f"{k} {v}" for k, v in crash_kinds.most_common()))
     if hit_speed:
         log(f"  mean speed at crash {sum(hit_speed) / len(hit_speed):.2f} m/s")
     if reach_steps:

@@ -49,6 +49,7 @@ from dqn_config import DQNConfig, SPEED_FRACTIONS  # noqa: E402
 from dqn_2d_env import (  # noqa: E402
     DT, DRONE_RADIUS, MAX_OBSTACLES, MAX_SENSE_RANGE, NUM_CYLINDERS, OUT_OF_BOUNDS_DIST, REACHED_THRESHOLD,
     SENSOR_HALF_FOV, CAMERA_BINS, CYLINDER_RADII, DroneNav2DEnv)
+from crash_causes import CRASH_CAUSES  # noqa: E402
 from obstacle_geometry import obstacle_surface_distance  # noqa: E402
 from depth_bins import depth_to_bins, pixel_rays, quat_mul, quat_rotate  # noqa: E402
 from graphed_multirotor import GraphedMultirotor  # noqa: E402
@@ -185,7 +186,9 @@ class NavEnv(DirectRLEnv):
         ))
         self.scene.sensors["depth_camera"] = self._camera
 
-        self._contact = ContactSensor(ContactSensorCfg(prim_path="/World/envs/env_.*/Robot/.*", history_length=3,
+        # One history entry per physics step of a decision, so a contact early in the decision is still seen.
+        self._contact = ContactSensor(ContactSensorCfg(prim_path="/World/envs/env_.*/Robot/.*",
+                                                       history_length=self.cfg.decimation,
                                                        update_period=0.0, track_air_time=False))
         self.scene.sensors["contact_sensor"] = self._contact
 
@@ -402,8 +405,10 @@ class NavEnv(DirectRLEnv):
         forces = torch.norm(self._contact.data.net_forces_w_history, dim=-1)
         contact = (forces > self.cfg.contact_force_threshold).flatten(1).any(dim=1)
         up = _body_z_world(self._robot.data.root_quat_w)[:, 2]
-        crashed = ((surface < DRONE_RADIUS) | contact | (pos[:, 2] < self.cfg.min_height)
-                   | (pos[:, 2] > self.cfg.max_height) | (up < self.cfg.max_tilt_cos))
+        # Each cause on its own, since several can hold on the same step. The values follow the CRASH_CAUSES order.
+        causes = dict(zip(CRASH_CAUSES, (surface < DRONE_RADIUS, contact, pos[:, 2] < self.cfg.min_height,
+                                         pos[:, 2] > self.cfg.max_height, up < self.cfg.max_tilt_cos), strict=True))
+        crashed = torch.stack(list(causes.values())).any(dim=0)
         reached = dist < REACHED_THRESHOLD
         out_of_bounds = dist > OUT_OF_BOUNDS_DIST
         timed_out = bk.step_count >= bk.max_steps
@@ -411,7 +416,7 @@ class NavEnv(DirectRLEnv):
         truncated = (out_of_bounds | timed_out) & ~terminated
 
         bk._last_reached_flag = reached
-        bk._last_ground_crash = (pos[:, 2] < self.cfg.min_height)
+        bk._last_ground_crash = causes["crash_low"]
         bk._last_any_contact = crashed
         bk._last_out_of_bounds = out_of_bounds
         self._pre_state = state
@@ -419,7 +424,7 @@ class NavEnv(DirectRLEnv):
             "pos": pos[:, :2].clone(), "yaw": yaw.clone(), "target": bk.target.clone(),
             "obstacle_xy": bk.obstacle_xy.clone(), "obstacle_active": bk.obstacle_active.clone(),
             "speed": vel_body.norm(dim=-1), "height": pos[:, 2].clone(), "contact": contact.clone(),
-            "surface_dist": surface.clone(),
+            "surface_dist": surface.clone(), **causes,
         }
         travel_speed = (pos[:, :2] - pos_before).norm(dim=-1) / DT
         self._reward_inputs = (dist, reached, crashed, travel_speed, surface,
