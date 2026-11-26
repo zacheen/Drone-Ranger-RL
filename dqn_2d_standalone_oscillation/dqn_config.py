@@ -126,6 +126,13 @@ class DQNConfig:
     # Readings closer than this (m) report this value, as a stereo camera cannot resolve depth that close
     # (OAK-D Lite: about 0.2 m at 400P with extended disparity, 0.4 m otherwise). 0 = no limit.
     sensor_min_range: float = 0.4
+    # ── Moving obstacles. Each episode every active obstacle except obstacle 0, the one on the start-target
+    # segment, draws a speed uniform in [0, obstacle_speed_max] m/s and a uniform heading, and holds that
+    # velocity with no boundary, so it can leave the arena. 0 keeps every obstacle static. The draws come from
+    # a generator of their own seeded by obstacle_motion_seed, so turning motion on takes no draws from the
+    # global seed.
+    obstacle_speed_max: float = 0.0
+    obstacle_motion_seed: int = 23456
 
 
 def add_config_args(parser: argparse.ArgumentParser) -> None:

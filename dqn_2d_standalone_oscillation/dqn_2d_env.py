@@ -37,7 +37,9 @@ num_obstacles=1..8 (Stage 1) uses the layout of the collaborator's commit
 redrawn until it lies MIN_START_TARGET_DIST from the start, then circles of
 radius OBSTACLE_RADIUS are rejection-sampled in the same box, clear of the start
 and the target, with obstacle 0 forced onto the start-target segment so it has
-to be avoided. Touching an obstacle ends the episode as a crash.
+to be avoided. Touching an obstacle ends the episode as a crash. With
+obstacle_speed_max > 0 every other active obstacle moves at a constant velocity
+drawn per episode (DQNConfig), and the state does not show that velocity.
 
 Interface intentionally mirrors gymnasium's reset()/step() so train_dqn.py
 needs minimal changes to switch environments.
@@ -116,6 +118,8 @@ class DroneNav2DEnv:
             raise ValueError(f"proximity_clearance must be true or sensor, got {cfg.proximity_clearance!r}")
         if cfg.proximity_clearance == "sensor" and distance_mode == "coords":
             raise ValueError("proximity_clearance sensor needs distance readings, which coords mode does not give")
+        if cfg.obstacle_speed_max < 0:
+            raise ValueError(f"obstacle_speed_max must be >= 0, got {cfg.obstacle_speed_max}")
         self.num_envs = num_envs
         self.cfg = cfg
         self.device = device
@@ -158,6 +162,10 @@ class DroneNav2DEnv:
         self.obstacle_xy = self._parked_xy.expand(num_envs, -1, -1).clone()  # (N, MAX_OBSTACLES, 2)
         # False for obstacles parked this episode, beyond num_obstacles or unplaceable.
         self.obstacle_active = torch.zeros(num_envs, MAX_OBSTACLES, dtype=torch.bool, device=device)
+        # World-frame m/s, zero for obstacle 0 and for parked slots.
+        self.obstacle_vel = torch.zeros(num_envs, MAX_OBSTACLES, 2, device=device)
+        self._motion_gen = torch.Generator()
+        self._motion_gen.manual_seed(cfg.obstacle_motion_seed)
 
     def _sample_positions(self, env_ids):
         n = len(env_ids)
@@ -221,6 +229,20 @@ class DroneNav2DEnv:
         active = torch.zeros(n, MAX_OBSTACLES, dtype=torch.bool, device=dev)
         active[:, :k] = ~todo
         self.obstacle_active[env_ids] = active
+        self.obstacle_vel[env_ids] = 0.0
+        if self.obstacles_move and k > 1:
+            speed = torch.rand(n, k - 1, generator=self._motion_gen) * self.cfg.obstacle_speed_max
+            heading = torch.rand(n, k - 1, generator=self._motion_gen) * (2 * math.pi)
+            vel = torch.stack([speed * torch.cos(heading), speed * torch.sin(heading)], dim=-1).to(dev)
+            self.obstacle_vel[env_ids, 1:k] = vel * active[:, 1:k, None]
+
+    @property
+    def obstacles_move(self):
+        return self.cfg.obstacle_speed_max > 0
+
+    def _move_obstacles(self, dt):
+        if self.obstacles_move:
+            self.obstacle_xy += self.obstacle_vel * dt
 
     def reset(self):
         env_ids = torch.arange(self.num_envs, device=self.device)
@@ -290,6 +312,7 @@ class DroneNav2DEnv:
         vx_world = vx_cmd * torch.cos(self.yaw)
         vy_world = vx_cmd * torch.sin(self.yaw)
         self.pos = self.pos + torch.stack([vx_world, vy_world], dim=-1) * DT
+        self._move_obstacles(DT)
 
         self.step_count += 1
         self._update_pose_similarity()
@@ -307,7 +330,8 @@ class DroneNav2DEnv:
         # The only crash is obstacle contact (no ground, no attitude to lose), so
         # Stage 0 cannot crash. Contact is tested after the move, which cannot
         # tunnel through an obstacle because a step is at most max_xy_vel * DT
-        # (0.25 m by default), thinner than any obstacle.
+        # (0.25 m by default) plus the obstacle's own obstacle_speed_max * DT,
+        # thinner than any obstacle's 1 m diameter while obstacle_speed_max < 7.5.
         if self.num_obstacles == 0:
             surface_dist = torch.full_like(dist, math.inf)
         else:
@@ -337,6 +361,7 @@ class DroneNav2DEnv:
         self.pre_reset_state = {
             "pos": self.pos.clone(), "yaw": self.yaw.clone(), "target": self.target.clone(),
             "obstacle_xy": self.obstacle_xy.clone(), "obstacle_active": self.obstacle_active.clone(),
+            "obstacle_vel": self.obstacle_vel.clone(),
         }
         done = terminated | truncated
         reset_obs = obs_dict
@@ -590,6 +615,7 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
             dv = dv * (cap / dv.norm(dim=-1, keepdim=True).clamp(min=1e-9)).clamp(max=1.0)
             self.vel = torch.where(live[:, None], self.vel + dv, self.vel)
             self.pos = torch.where(live[:, None], self.pos + self.vel * dts, self.pos)
+            self._move_obstacles(dts)
             new_contact = live & (self._surface_dist() < DRONE_RADIUS)
             hit_speed = torch.where(new_contact, self.vel.norm(dim=-1), hit_speed)
             contact |= new_contact
@@ -627,6 +653,7 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
             "pos": self.pos.clone(), "yaw": self.yaw.clone(), "target": self.target.clone(),
             "obstacle_xy": self.obstacle_xy.clone(), "obstacle_active": self.obstacle_active.clone(),
             "speed": torch.where(contact, hit_speed, self.vel.norm(dim=-1)),
+            "obstacle_vel": self.obstacle_vel.clone(),
         }
         done = terminated | truncated
         reset_obs = obs_dict
