@@ -7,6 +7,7 @@ The reference is obstacle_sector_distances from obstacle_geometry.py, an
 independent exact method already checked against brute force there.
 """
 import ast
+import functools
 import math
 import os
 
@@ -15,7 +16,11 @@ import torch
 import camera_emulation as cam
 import dqn_2d_env as E
 import obstacle_geometry as og
-from dqn_config import DQNConfig
+from dqn_config import DQNConfig as _DQNConfig
+
+# These tests check the two-camera sensor of baseline_stop_v7.8 and readings with no near limit, so they pin
+# both settings instead of taking the v8 defaults. A call that passes either one still overrides it.
+DQNConfig = functools.partial(_DQNConfig, camera_count=2, sensor_min_range=0.0)
 
 f = lambda x: torch.tensor(x, dtype=torch.float32)
 FAR_C, FAR_B = (1000.0, 1000.0, 0.3), (1000.0, 1001.0, 0.5, 0.5)

@@ -3,12 +3,12 @@ Trains one policy through a sequence of obstacle counts, each stage resuming
 the previous stage's best checkpoint with weights only, so every stage starts
 with a fresh Adam state, an empty replay buffer and epsilon at resume_epsilon.
 
-    python3 curriculum.py --init <stage-0 checkpoint> --output_root runs/my_chain
+    python3 curriculum.py --output_root runs/my_chain
 
-The default stages are 1, 2, 3 and 5 obstacles for 1500, 1500, 3000 and 3000
-episodes. Pass --stages to change them, and include a 0 stage with no --init
-for an experiment whose state size differs from the baseline, since its
-network cannot load the shared stage-0 weights. Every argument this script
+The default is one stage of 8 obstacles for 3000 episodes from scratch, which
+is how baseline v8 trains. baseline_stop_v7.8 ran 1, 2, 3 and 5 obstacles for
+1500, 1500, 3000 and 3000 episodes from a shared stage-0 checkpoint passed with
+--init. Pass --stages to run a curriculum instead. Every argument this script
 does not know is passed on to train_dqn.py unchanged.
 
 When several checkpoints of a stage tie on the validation score, they are
@@ -85,7 +85,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output_root", type=str, required=True, help="each stage writes to <output_root>/s<obstacles>")
     parser.add_argument("--init", type=str, default=None, help="weights the first stage resumes from, omitted to train it from scratch")
-    parser.add_argument("--stages", type=str, default="1:1500,2:1500,3:3000,5:3000",
+    parser.add_argument("--stages", type=str, default="8:3000",
                         help="comma-separated obstacles:episodes pairs, run in order")
     parser.add_argument("--tie_episodes", type=int, default=10000)
     args, forwarded = parser.parse_known_args()

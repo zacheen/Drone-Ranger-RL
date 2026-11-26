@@ -9,6 +9,7 @@ boundary and keeps the nearest one inside the sector. It shares no code with
 the ray intersection it checks, so agreement means the exact method is right.
 """
 import ast
+import functools
 import math
 import os
 
@@ -16,8 +17,12 @@ import torch
 
 import dqn_2d_env as E
 import obstacle_geometry as og
-from dqn_config import DQNConfig
+from dqn_config import DQNConfig as _DQNConfig
 from dqn_action_space import discrete_action_to_continuous
+
+# These tests check the two-camera sensor of baseline_stop_v7.8 and readings with no near limit, so they pin
+# both settings instead of taking the v8 defaults. A call that passes either one still overrides it.
+DQNConfig = functools.partial(_DQNConfig, camera_count=2, sensor_min_range=0.0)
 
 HALF = math.radians(36.5)
 MAX_RANGE = 10.0
