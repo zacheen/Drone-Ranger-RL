@@ -126,6 +126,10 @@ class DQNConfig:
     # Readings closer than this (m) report this value, as a stereo camera cannot resolve depth that close
     # (OAK-D Lite: about 0.2 m at 400P with extended disparity, 0.4 m otherwise). 0 = no limit.
     sensor_min_range: float = 0.4
+    # Chosen actions older than the previous one shown in the state, newest first. A command applied up to
+    # inertia_delay_max steps late is otherwise invisible, so 3 covers a 4-step delay. Adds 7 inputs per
+    # action, so a checkpoint with another value does not load.
+    action_history: int = 0
 
 
 def add_config_args(parser: argparse.ArgumentParser) -> None:

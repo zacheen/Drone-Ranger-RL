@@ -495,6 +495,32 @@ def test_prev_action_in_state():
     print("  previous action: one-hot after a step, zeros at reset")
 
 
+def test_action_history_in_state():
+    k, a = 3, E.PREV_ACTION_DIM
+    for cls, extra in ((E.DroneNav2DEnv, {}), (E.InertialDroneNav2DEnv, dict(inertia_delay_max=4, obs_velocity=1))):
+        env = cls(2, DQNConfig(action_history=k, **extra), "cpu")
+        plain = cls(2, DQNConfig(**extra), "cpu")
+        assert env.state_dim == plain.state_dim + k * a
+        obs, _ = env.reset()
+        r = env.num_readings
+        assert obs["dqn_state"].shape[1] == env.state_dim and (obs["dqn_state"][:, r:r + (k + 1) * a] == 0).all()
+        env.target[:] = torch.tensor([4.0, 4.0])  # far enough that no env finishes in 4 steps
+        env.pos[:] = 0.0
+        chosen = [torch.tensor([0, 4]), torch.tensor([1, 8]), torch.tensor([2, 9]), torch.tensor([3, 5])]
+        onehots = []
+        for idx in chosen:
+            obs, _, terminated, truncated, _ = env.step(discrete_action_to_continuous(idx, "cpu"))
+            assert not (terminated | truncated).any()
+            onehots.append(env.prev_action.clone())
+        # previous action, then the k before it, newest first
+        expected = torch.cat([onehots[3], onehots[2], onehots[1], onehots[0]], dim=-1)
+        assert torch.equal(obs["dqn_state"][:, r:r + (k + 1) * a], expected)
+        env._sample_positions(torch.tensor([0]))
+        fresh = env._get_obs()[0]["dqn_state"]
+        assert (fresh[0, r:r + (k + 1) * a] == 0).all() and torch.equal(fresh[1, r:r + (k + 1) * a], expected[1])
+    print("  action history: the k actions before the previous one, newest first, cleared only for reset envs")
+
+
 def test_pose_similarity_penalty():
     env = E.DroneNav2DEnv(3, DQNConfig(), "cpu")
     env.reset()
@@ -529,7 +555,7 @@ if __name__ == "__main__":
                  test_front_bins_tell_the_side, test_outcome_priority,
                  test_coords_mode_hand_checked, test_coords_mode_matches_geometry, test_coords_mode_rejects_sensor_clearance,
                  test_pre_reset_state_and_breakdown, test_reset_obs_starts_next_episode,
-                 test_prev_action_in_state, test_pose_similarity_penalty):
+                 test_prev_action_in_state, test_action_history_in_state, test_pose_similarity_penalty):
         print(test.__name__)
         test()
     print("all tests passed")
