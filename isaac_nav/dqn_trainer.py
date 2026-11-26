@@ -6,12 +6,21 @@ n-step returns, AdamW, the learning-rate taper, temporally-extended exploration,
 thinning that keeps stopped transitions), without the per-checkpoint validation subprocess: in Isaac that
 would relaunch the simulator every 100 episodes, and in 2D it picked worse checkpoints than the last ones.
 Checkpoints are saved every `save_every` episodes and at the end; evaluate the last few afterwards.
+
+A stage can be split across processes, such as Kaggle sessions cut at 12 hours. With `reset_every` above 0,
+every `reset_every` episodes is a boundary where the whole learner state is saved to `state_path` and every
+env is reset, split or not, so a split run trains like an unsplit one. A process
+started with `resume_state` reloads that state and continues from the boundary, and `deadline` (a
+time.time() value) makes the process stop at the first boundary past it. The Isaac simulator state itself is
+not saved, which is why the boundary resets the envs. n-step windows still open there are dropped, at most
+n_step - 1 transitions per env.
 """
 import os
 import random
 import sys
 import time
 from collections import Counter, deque
+from dataclasses import asdict
 
 import torch
 import torch.nn.functional as F
@@ -65,11 +74,49 @@ class ReplayBuffer:
     def __len__(self):
         return self.size
 
+    def state_dict(self):
+        return {"s": self.s, "a": self.a, "r": self.r, "s_next": self.s_next, "done": self.done,
+                "discount": self.discount, "pos": self.pos, "size": self.size}
+
+    def load_state_dict(self, state):
+        if state["s"].shape != self.s.shape:
+            raise ValueError(f"saved replay holds {tuple(state['s'].shape)}, this run needs {tuple(self.s.shape)}")
+        for k in ("s", "a", "r", "s_next", "done", "discount"):
+            getattr(self, k).copy_(state[k])
+        self.pos, self.size = state["pos"], state["size"]
+
+
+def _rng_state():
+    return {"python": random.getstate(), "torch": torch.get_rng_state(),
+            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}
+
+
+def _set_rng_state(state):
+    random.setstate(state["python"])
+    torch.set_rng_state(state["torch"])
+    if state["cuda"] is not None:
+        torch.cuda.set_rng_state_all(state["cuda"])
+
+
+def _save_atomic(obj, path):
+    """Write to a temporary file and rename it, so a process killed mid-write leaves the previous file whole."""
+    tmp = path + ".tmp"
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
 
 def train(env, cfg: DQNConfig, num_episodes, output_dir, run_name, max_steps_per_episode=100,
-          resume_from=None, resume_optimizer_from=None, save_every=100, writer=None, log=print):
+          resume_from=None, resume_optimizer_from=None, save_every=100, writer=None, log=print,
+          reset_every=0, state_path=None, resume_state=None, deadline=None):
+    """Returns the final checkpoint's path, or None when the run stopped at a boundary past `deadline`."""
     if cfg.per_alpha > 0:
         raise ValueError("prioritized replay is not supported here; baseline_stop_v7.8 does not use it")
+    if (state_path or resume_state or deadline) and reset_every <= 0:
+        raise ValueError("state_path, resume_state and deadline need reset_every > 0, the boundaries they act at")
+    if deadline is not None and not state_path:
+        raise ValueError("a deadline needs state_path, or the stop would discard the session's training")
+    if resume_state and resume_from:
+        raise ValueError("resume_state continues a stage and resume_from starts one, so pass only one of them")
     device = env.device
     ckpt_dir = os.path.join(output_dir, "checkpoints")
     os.makedirs(ckpt_dir, exist_ok=True)
@@ -93,16 +140,59 @@ def train(env, cfg: DQNConfig, num_episodes, output_dir, run_name, max_steps_per
     nstep = NStepAccumulator(cfg.n_step, cfg.gamma, n_envs, env.state_dim, device) if cfg.n_step > 1 else None
     epsilon = cfg.resume_epsilon if resume_from else cfg.epsilon_start
     explorer = HeldRandomExploration(n_envs, cfg.num_actions, cfg.explore_hold_mu, cfg.explore_max_hold, device)
+    outcome_window = deque(maxlen=200)
+    returns = []
+    train_step = 0
+    start_episode = 0
+    # Checked on resume, since a state saved under another config, shape or length would continue a different run.
+    run_shape = {"num_envs": n_envs, "state_dim": env.state_dim, "num_episodes": num_episodes,
+                 "reset_every": reset_every, "max_steps_per_episode": max_steps_per_episode, "cfg": asdict(cfg)}
+
+    def save_state(next_episode):
+        _save_atomic({"run_shape": run_shape, "episode": next_episode, "epsilon": epsilon, "train_step": train_step,
+                      "q_net": q_net.state_dict(), "q_target": q_target.state_dict(),
+                      "optimizer": optimizer.state_dict(), "replay": replay.state_dict(),
+                      # Every tensor attribute, so one added to HeldRandomExploration later is saved too.
+                      "explorer": {k: v for k, v in vars(explorer).items() if torch.is_tensor(v)},
+                      "returns": returns, "outcome_window": list(outcome_window), "rng": _rng_state()}, state_path)
+        log(f"[DQN] state saved at episode {next_episode}: {state_path}")
+
+    if resume_state:
+        # Loaded on the CPU, since the generator states must stay CPU byte tensors. The load_state_dict and
+        # copy_ calls below move everything else to its device.
+        saved = torch.load(resume_state, map_location="cpu", weights_only=False)
+        if saved["run_shape"] != run_shape:
+            raise ValueError(f"{resume_state} was saved by {saved['run_shape']}, this run is {run_shape}")
+        q_net.load_state_dict(saved["q_net"])
+        q_target.load_state_dict(saved["q_target"])
+        optimizer.load_state_dict(saved["optimizer"])
+        replay.load_state_dict(saved["replay"])
+        for k, v in saved["explorer"].items():
+            getattr(explorer, k).copy_(v)
+        start_episode, epsilon, train_step = saved["episode"], saved["epsilon"], saved["train_step"]
+        returns = saved["returns"]
+        outcome_window.extend(saved["outcome_window"])
+        log(f"[DQN] resumed the whole learner state at episode {start_episode} from {resume_state}")
+        # The simulator started after the state was saved and drew from the generators, so they are put back
+        # right before the reset, which then matches the boundary reset of a run that was never split.
+        _set_rng_state(saved["rng"])
 
     obs_dict, _ = env.reset()
     state = obs_dict["dqn_state"]
     episode_return = torch.zeros(n_envs, device=device)
-    outcome_window = deque(maxlen=200)
-    returns = []
-    train_step = 0
     t0 = time.time()
 
-    for episode in range(num_episodes):
+    for episode in range(start_episode, num_episodes):
+        if reset_every and episode > start_episode and episode % reset_every == 0:
+            if state_path:
+                save_state(episode)
+            if deadline is not None and time.time() >= deadline:
+                log(f"[DQN] deadline passed, stopping at episode {episode} after {(time.time() - t0) / 60:.1f} min")
+                return None
+            if nstep is not None:
+                nstep.length.zero_()
+            obs_dict, _ = env.reset()
+            state = obs_dict["dqn_state"]
         if cfg.lr_final_fraction != 1.0:
             lr = scheduled_lr(cfg.learning_rate, cfg.lr_final_fraction, cfg.lr_decay_start, episode, num_episodes)
             for group in optimizer.param_groups:
@@ -177,7 +267,7 @@ def train(env, cfg: DQNConfig, num_episodes, output_dir, run_name, max_steps_per
                 writer.add_scalar(f"termination/{k}", pct[k], episode)
         if episode % 10 == 0:
             el = time.time() - t0
-            eta = (num_episodes - episode - 1) * el / (episode + 1)
+            eta = (num_episodes - episode - 1) * el / (episode - start_episode + 1)
             ma = sum(returns[-50:]) / len(returns[-50:])
             log(f"[DQN] episode {episode:>4}/{num_episodes}  return={returns[-1]:>7.2f}  MA50={ma:>7.2f}  "
                 f"epsilon={epsilon:.3f}  buffer={len(replay):>6}  elapsed={el / 60:5.1f}min  ETA={eta / 60:5.1f}min")
