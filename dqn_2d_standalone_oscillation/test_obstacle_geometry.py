@@ -20,9 +20,10 @@ import obstacle_geometry as og
 from dqn_config import DQNConfig as _DQNConfig
 from dqn_action_space import discrete_action_to_continuous
 
-# These tests check the two-camera sensor of baseline_stop_v7.8 and readings with no near limit, so they pin
-# both settings instead of taking the v8 defaults. A call that passes either one still overrides it.
-DQNConfig = functools.partial(_DQNConfig, camera_count=2, sensor_min_range=0.0)
+# These tests check the two-camera sensor of baseline_stop_v7.8 and readings with no near limit, and the state
+# layouts they assert have no action history, so they pin all three instead of taking the v8.1 defaults. A call
+# that passes one still overrides it.
+DQNConfig = functools.partial(_DQNConfig, camera_count=2, sensor_min_range=0.0, action_history=0)
 
 HALF = math.radians(36.5)
 MAX_RANGE = 10.0
@@ -266,10 +267,10 @@ def _proximity_after_step(cfg, obstacles):
 def test_proximity_penalty():
     """The linear penalty ramps from 0 at proximity_margin of clearance to proximity_penalty at contact, the
     inverse-square one charges proximity_penalty * (1/c^2 - 1/margin^2) with c held at proximity_min_clearance, and
-    the defaults are baseline_stop_v7.7's inverse-square 0.03 on the sensor clearance scaled by travel."""
+    the defaults are baseline v8.1's inverse-square 0.03 on the true clearance scaled by travel."""
     cfg = DQNConfig()
     assert (cfg.proximity_penalty, cfg.proximity_margin, cfg.proximity_shape, cfg.proximity_min_clearance,
-            cfg.proximity_clearance, cfg.proximity_travel_ref) == (0.03, 0.3, "inverse_square", 0.03, "sensor", 0.15)
+            cfg.proximity_clearance, cfg.proximity_travel_ref) == (0.03, 0.3, "inverse_square", 0.03, "true", 0.15)
     # Beside where the 0.25 m step ends, surface 0.35, 0.6 and 0.05 m from the drone's center, so clearance
     # 0.15, 0.4 and -0.15.
     beside = [[0.25, 0.85], [0.25, 1.1], [0.25, 0.55]]
@@ -286,12 +287,12 @@ def test_proximity_penalty():
     # The sensor clearance sees an obstacle ahead as the true one does and charges nothing for one out of view.
     # From the pose after the step, centers 0.95 m ahead and 0.9 m away at 120 deg, whose whole disc lies outside
     # the cameras' 73 deg either side.
-    ahead, side = [[1.2, 0.0], [-0.2, 0.779]], DQNConfig(proximity_travel_ref=0.0)
+    ahead, side = [[1.2, 0.0], [-0.2, 0.779]], DQNConfig(proximity_clearance="sensor", proximity_travel_ref=0.0)
     sensor = _proximity_after_step(side, ahead)
     true = _proximity_after_step(DQNConfig(proximity_clearance="true", proximity_travel_ref=0.0), ahead)
     assert sensor[0] < 0 and torch.allclose(sensor[0], true[0], atol=1e-3), (sensor, true)
     assert sensor[1] == 0 and true[1] < 0, (sensor, true)
-    print("  proximity penalty: linear and inverse-square shapes, travel scaling, sensor clearance, v7.7 defaults")
+    print("  proximity penalty: linear and inverse-square shapes, travel scaling, sensor clearance, v8.1 defaults")
 
 
 def _progress_after_step(cfg):
@@ -339,12 +340,12 @@ def test_progress_distance_mode():
 
 def test_coords_mode_rejects_sensor_clearance():
     try:
-        E.DroneNav2DEnv(2, DQNConfig(), "cpu", num_obstacles=1, distance_mode="coords")
+        E.DroneNav2DEnv(2, DQNConfig(proximity_clearance="sensor"), "cpu", num_obstacles=1, distance_mode="coords")
         raise AssertionError("coords mode accepted the sensor clearance it cannot compute")
     except ValueError:
         pass
     E.DroneNav2DEnv(2, DQNConfig(proximity_clearance="true"), "cpu", num_obstacles=1, distance_mode="coords")
-    print("  coords mode: refuses the default sensor clearance, accepts the true one")
+    print("  coords mode: refuses the sensor clearance, accepts the true one")
 
 
 def test_camera_bins_tile_each_camera():
