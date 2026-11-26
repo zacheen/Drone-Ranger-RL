@@ -12,6 +12,9 @@ sensing differences from dynamics differences.
 import argparse
 import os
 import sys
+import time
+
+START = time.time()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "dqn_2d_standalone_oscillation"))
@@ -32,6 +35,12 @@ parser.add_argument("--output_dir", type=str, required=True)
 parser.add_argument("--run_name", type=str, default="isaac")
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--save_every", type=int, default=100)
+# Every this many episodes the whole learner state is saved and every env reset, so a stage can be split across
+# processes and still train as one run does. 0 keeps one process with no boundaries.
+parser.add_argument("--reset_every", type=int, default=0)
+parser.add_argument("--resume_state", type=str, default=None, help="continue a stage from its saved learner state")
+parser.add_argument("--stop_after_min", type=float, default=None,
+                    help="stop at the first boundary this many minutes after the script started")
 add_config_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -64,13 +73,20 @@ def log(msg):
 env = make_env(cfg, args.num_envs, args.num_obstacles, sensor=args.sensor, seed=args.seed, geometry_readings=False)
 log("=" * 70)
 log(f"[ISAAC DQN] num_envs={args.num_envs} num_obstacles={args.num_obstacles} sensor={args.sensor} "
-    f"state_dim={env.state_dim} episodes={args.num_episodes} resume_from={args.resume_from}")
+    f"state_dim={env.state_dim} episodes={args.num_episodes} resume_from={args.resume_from} "
+    f"reset_every={args.reset_every} resume_state={args.resume_state} stop_after_min={args.stop_after_min}")
 log(f"  camera_count={cfg.camera_count} sensor_min_range={cfg.sensor_min_range} obs_velocity={cfg.obs_velocity}")
 log("=" * 70)
 writer = SummaryWriter(os.path.join(args.output_dir, "tensorboard", args.run_name))
+state_path = (os.path.join(args.output_dir, "checkpoints", f"{args.run_name}_state.pt")
+              if args.reset_every > 0 else None)
+deadline = START + 60 * args.stop_after_min if args.stop_after_min is not None else None
 try:
-    train(env, cfg, args.num_episodes, args.output_dir, args.run_name, args.max_steps_per_episode,
-          args.resume_from, args.resume_optimizer_from, args.save_every, writer, log)
+    final = train(env, cfg, args.num_episodes, args.output_dir, args.run_name, args.max_steps_per_episode,
+                  args.resume_from, args.resume_optimizer_from, args.save_every, writer, log,
+                  reset_every=args.reset_every, state_path=state_path, resume_state=args.resume_state,
+                  deadline=deadline)
+    log("[ISAAC DQN] STAGE DONE" if final else f"[ISAAC DQN] PAUSED, continue with --resume_state {state_path}")
 finally:
     writer.close()
     log_file.close()
