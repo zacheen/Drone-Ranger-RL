@@ -7,6 +7,7 @@ distance readings (one forward OAK-D-Lite-like depth camera, 73° HFOV, binned i
 
 | file | role |
 |---|---|
+| `isaac_config.py` | Isaac's own default for every `DQNConfig` field, used by every entry point |
 | `nav_env.py` | Isaac `DirectRLEnv` and a wrapper with the 2D env's interface |
 | `depth_bins.py` | depth image → per-sector minimum distance (pure torch) |
 | `dqn_trainer.py` | the DQN loop (same algorithm as `train_dqn.py`) |
@@ -17,6 +18,11 @@ distance readings (one forward OAK-D-Lite-like depth camera, 73° HFOV, binned i
 The settings must match the 2D policy: `--camera_count 1 --sensor_min_range 0.4 --obs_velocity 1`.
 `--sensor geometry` feeds the policy exact 2D readings at the Isaac pose; the gap between the camera run and
 the geometry run is what the camera costs, and the gap between geometry and 2D is what the dynamics cost.
+
+The entry points take their defaults from `isaac_config.py`, not from the 2D defaults in `dqn_config.py`, so a 2D baseline change reaches Isaac only when that file changes.
+It splits the fields into the task, meaning the state, sensors and reward, and training, meaning the learning rate, replay and decay.
+A task value follows 2D once an Isaac experiment confirms it, and a training value is tuned for Isaac alone.
+Importing the file fails when a `DQNConfig` field is not listed there, and `python isaac_nav/test_isaac_config.py` checks it without Isaac Sim.
 
 ## Run order
 
