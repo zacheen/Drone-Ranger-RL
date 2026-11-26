@@ -95,6 +95,16 @@ PREV_ACTION_DIM = 3 + len(SPEED_FRACTIONS)
 SIMILARITY_WINDOW = 20  # steps back to the pose the similarity penalty compares against
 SIMILARITY_OBS_DIM = 3  # body-frame dx, dy and heading change since that pose
 
+
+def encode_action(vx_cmd, yaw_rate_cmd, forward_speed):
+    """(N, PREV_ACTION_DIM) state encoding of a command: a one-hot of the turn (none, left, right), then a
+    one-hot of the nearest speed, since the tanh squash returns each speed only to within float error."""
+    turn = torch.sign(yaw_rate_cmd)
+    speeds = torch.tensor(SPEED_FRACTIONS, device=vx_cmd.device) * forward_speed
+    speed = (vx_cmd.unsqueeze(-1) - speeds).abs().argmin(dim=-1)
+    return torch.cat([torch.stack([turn == 0, turn > 0, turn < 0], dim=-1).float(),
+                      torch.nn.functional.one_hot(speed, len(SPEED_FRACTIONS)).float()], dim=-1)
+
 # Episode outcomes, highest priority first, for a step that meets several conditions.
 OUTCOMES = ("reached", "contact_crash", "out_of_bounds", "timed_out")
 
@@ -129,10 +139,15 @@ class DroneNav2DEnv:
             raise ValueError("camera_count 1 is only implemented for distance_mode ground_truth")
         self.sectors = SECTORS_BY_CAMERA_COUNT[cfg.camera_count]
         self.num_readings = {"coords": 3 * k_nearest, "ground_truth": len(self.sectors), "camera": 3}[distance_mode]
-        self.state_dim = self.num_readings + PREV_ACTION_DIM + SIMILARITY_OBS_DIM + 2
+        if cfg.action_history < 0:
+            raise ValueError(f"action_history must be >= 0, got {cfg.action_history}")
+        self.state_dim = (self.num_readings + PREV_ACTION_DIM * (1 + cfg.action_history)
+                          + SIMILARITY_OBS_DIM + 2)
         # One-hot of the last turn (none, left, right) followed by a one-hot of the last speed,
         # all zeros on an episode's first step.
         self.prev_action = torch.zeros(num_envs, PREV_ACTION_DIM, device=device)
+        # The cfg.action_history actions before prev_action, newest first, zeros before the episode had them.
+        self.action_hist = torch.zeros(num_envs, PREV_ACTION_DIM * cfg.action_history, device=device)
         self.max_steps = int(EPISODE_LENGTH_S / DT)
 
         self.pos = torch.zeros(num_envs, 2, device=device)      # (N, 2) x,y
@@ -174,6 +189,7 @@ class DroneNav2DEnv:
         self.yaw[env_ids] = torch.rand(n, device=self.device) * 2 * math.pi - math.pi
         self.step_count[env_ids] = 0
         self.prev_action[env_ids] = 0.0
+        self.action_hist[env_ids] = 0.0
         self.pose_hist_pos[env_ids] = self.pos[env_ids].unsqueeze(1)
         self.pose_hist_yaw[env_ids] = self.yaw[env_ids].unsqueeze(1)
         self.pose_similarity[env_ids] = 0.0
@@ -260,8 +276,16 @@ class DroneNav2DEnv:
         if readings is None and self.cfg.sensor_min_range > 0 and self.distance_mode != "coords":
             d = d.clamp(min=self.cfg.sensor_min_range)
 
-        state = torch.cat([d, self.prev_action, self.pose_delta, dx.unsqueeze(-1), dy.unsqueeze(-1)], dim=-1)
+        state = torch.cat([d, self.prev_action, self.action_hist, self.pose_delta, dx.unsqueeze(-1),
+                           dy.unsqueeze(-1)], dim=-1)
         return {"dqn_state": state}, dist
+
+    def record_action(self, action):
+        """Store a copy of the action just chosen as prev_action, moving the one it replaces into
+        action_hist. Call once per decision."""
+        if self.action_hist.shape[1]:
+            self.action_hist = torch.cat([self.prev_action, self.action_hist[:, :-PREV_ACTION_DIM]], dim=-1)
+        self.prev_action = action.clone()
 
     def _nearest_obstacle_points(self, obstacles):
         """(N, 3 * k_nearest) coords-mode slots (sx, sy, visible), nearest first."""
@@ -293,12 +317,7 @@ class DroneNav2DEnv:
 
         self.step_count += 1
         self._update_pose_similarity()
-        turn = torch.sign(yaw_rate_cmd)
-        # Nearest speed, since the tanh squash returns each speed only to within float error.
-        speeds = torch.tensor(SPEED_FRACTIONS, device=self.device) * self.cfg.forward_speed
-        speed = (vx_cmd.unsqueeze(-1) - speeds).abs().argmin(dim=-1)
-        self.prev_action = torch.cat([torch.stack([turn == 0, turn > 0, turn < 0], dim=-1).float(),
-                                      torch.nn.functional.one_hot(speed, len(SPEED_FRACTIONS)).float()], dim=-1)
+        self.record_action(encode_action(vx_cmd, yaw_rate_cmd, self.cfg.forward_speed))
 
         obs_dict, dist = self._get_obs()
         reached = dist < REACHED_THRESHOLD
@@ -597,11 +616,7 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
         # ---- as in DroneNav2DEnv.step() ----
         self.step_count += 1
         self._update_pose_similarity()
-        turn = torch.sign(yaw_rate_cmd)
-        speeds = torch.tensor(SPEED_FRACTIONS, device=self.device) * self.cfg.forward_speed
-        speed = (vx_cmd.unsqueeze(-1) - speeds).abs().argmin(dim=-1)
-        self.prev_action = torch.cat([torch.stack([turn == 0, turn > 0, turn < 0], dim=-1).float(),
-                                      torch.nn.functional.one_hot(speed, len(SPEED_FRACTIONS)).float()], dim=-1)
+        self.record_action(encode_action(vx_cmd, yaw_rate_cmd, self.cfg.forward_speed))
 
         obs_dict, dist = self._get_obs()
         reached = dist < REACHED_THRESHOLD

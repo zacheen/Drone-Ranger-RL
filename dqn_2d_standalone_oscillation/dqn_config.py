@@ -94,8 +94,9 @@ class DQNConfig:
     proximity_min_clearance: float = 0.03
     # "sensor" takes the clearance from the smallest reading of the pose just reached, so an obstacle out
     # of view costs nothing. "true" uses the nearest surface, seen or not. The env rejects "sensor" in
-    # coords mode, which has no distance readings, so a coords run passes "true".
-    proximity_clearance: str = "sensor"
+    # coords mode, which has no distance readings. Baseline v8.1 uses "true", since the readings of v8's
+    # camera stop at sensor_min_range and so stop growing the penalty inside 0.4 m. v8 used "sensor".
+    proximity_clearance: str = "true"
     # Above 0 the penalty is scaled by the distance moved this step over this many metres, so a stopped
     # drone pays none of it and a slow pass no more in total than a fast one.
     proximity_travel_ref: float = 0.15
@@ -126,6 +127,11 @@ class DQNConfig:
     # Readings closer than this (m) report this value, as a stereo camera cannot resolve depth that close
     # (OAK-D Lite: about 0.2 m at 400P with extended disparity, 0.4 m otherwise). 0 = no limit.
     sensor_min_range: float = 0.4
+    # Chosen actions older than the previous one shown in the state, newest first. A command applied up to
+    # inertia_delay_max steps late is otherwise invisible, so 3 covers a 4-step delay. Adds 7 inputs per
+    # action, so a checkpoint with another value does not load. v8 used 0, so a v8 checkpoint loads only with
+    # --action_history 0.
+    action_history: int = 3
 
 
 def add_config_args(parser: argparse.ArgumentParser) -> None:
