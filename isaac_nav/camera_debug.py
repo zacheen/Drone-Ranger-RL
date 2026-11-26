@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "dqn_2d_standalone_oscillation"))
 sys.path.insert(0, HERE)
 
 from isaaclab.app import AppLauncher  # noqa: E402
-from dqn_config import add_config_args, config_from_args  # noqa: E402
+from isaac_config import add_config_args, config_from_args  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--num_envs", type=int, default=16)
