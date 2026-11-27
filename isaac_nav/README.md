@@ -29,6 +29,7 @@ On Windows every entry point renders with D3D12, because Vulkan returned all-zer
 Pass `--kit_args="--/app/vulkan=true"` to keep Vulkan, and Linux always keeps it. The `=` matters, since argparse reads a separate value that starts with `--` as another option.
 Whatever the backend, `nav_env.py` renders again when an env's depth image is entirely zero and raises if two more renders leave it blank, so a missing frame never reaches the policy as free space.
 The training and evaluation logs end with how many camera reads needed that. `python isaac_nav/test_depth_guard.py` and `python isaac_nav/test_render_backend.py` test both parts without Isaac Sim.
+[VULKAN_BLANK_DEPTH.md](VULKAN_BLANK_DEPTH.md) says how to detect the fault on a machine, what is known about its cause, which settings were already ruled out and what it means for earlier results.
 
 ## Run order
 
