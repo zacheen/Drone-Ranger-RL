@@ -22,6 +22,7 @@ sys.path.insert(0, HERE)
 
 from isaaclab.app import AppLauncher  # noqa: E402
 from isaac_config import add_config_args, config_from_args  # noqa: E402
+from render_backend import prefer_d3d12_on_windows  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--num_envs", type=int, default=64)
@@ -44,6 +45,7 @@ parser.add_argument("--stop_after_min", type=float, default=None,
 add_config_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
+render_backend = prefer_d3d12_on_windows(args)
 args.enable_cameras = True
 cfg = config_from_args(args)
 
@@ -75,7 +77,8 @@ log("=" * 70)
 log(f"[ISAAC DQN] num_envs={args.num_envs} num_obstacles={args.num_obstacles} sensor={args.sensor} "
     f"state_dim={env.state_dim} episodes={args.num_episodes} resume_from={args.resume_from} "
     f"reset_every={args.reset_every} resume_state={args.resume_state} stop_after_min={args.stop_after_min}")
-log(f"  camera_count={cfg.camera_count} sensor_min_range={cfg.sensor_min_range} obs_velocity={cfg.obs_velocity}")
+log(f"  camera_count={cfg.camera_count} sensor_min_range={cfg.sensor_min_range} obs_velocity={cfg.obs_velocity} "
+    f"render_backend={render_backend}")
 log("=" * 70)
 writer = SummaryWriter(os.path.join(args.output_dir, "tensorboard", args.run_name))
 state_path = (os.path.join(args.output_dir, "checkpoints", f"{args.run_name}_state.pt")
@@ -88,6 +91,7 @@ try:
                   deadline=deadline)
     log("[ISAAC DQN] STAGE DONE" if final else f"[ISAAC DQN] PAUSED, continue with --resume_state {state_path}")
 finally:
+    log(f"[ISAAC DQN] camera reads re-rendered for an all-zero depth image: {env.blank_depth_steps}")
     writer.close()
     log_file.close()
     env.close()

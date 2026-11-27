@@ -51,7 +51,7 @@ from dqn_2d_env import (  # noqa: E402
     SENSOR_HALF_FOV, CAMERA_BINS, CYLINDER_RADII, DroneNav2DEnv)
 from crash_causes import CRASH_CAUSES  # noqa: E402
 from obstacle_geometry import obstacle_surface_distance  # noqa: E402
-from depth_bins import depth_to_bins, pixel_rays, quat_mul, quat_rotate  # noqa: E402
+from depth_bins import depth_to_bins, pixel_rays, quat_mul, quat_rotate, read_depth_skipping_blank  # noqa: E402
 from graphed_multirotor import GraphedMultirotor  # noqa: E402
 
 SENSORS = ("camera", "geometry")
@@ -93,6 +93,7 @@ class NavEnvCfg(DirectRLEnvCfg):
     height_band: float = 0.5        # hit points kept within this many metres of the drone's height
     ground_z: float = 0.15          # hit points at or below this height are ground
     camera_self_radius: float = 0.3  # hit points this close to the drone's center are its own airframe
+    camera_max_rerenders: int = 2   # extra renders allowed for a step whose depth image came back all zero
     # Camera mode also computes the exact geometry readings, which only diagnostics read.
     # False skips that and leaves last_geometry_readings None, which eval_core.py and
     # camera_debug.py cannot handle, so only training turns it off.
@@ -127,6 +128,7 @@ class NavEnv(DirectRLEnv):
         self.dqn_cfg = dqn_cfg
         self.num_obstacles = num_obstacles
         self.sensor = sensor
+        self.blank_depth_steps = 0  # camera reads that needed a re-render, see _camera_readings
         self.book = None  # created after the scene exists; _reset_idx is a no-op until then
         cfg.observation_space = CAMERA_BINS * dqn_cfg.camera_count + 7 + 3 + 2 + (2 if dqn_cfg.obs_velocity else 0)
         super().__init__(cfg, render_mode, **kwargs)
@@ -349,9 +351,29 @@ class NavEnv(DirectRLEnv):
         rot = torch.tensor(CAMERA_ROT_ROS, device=self.device).expand(n, 4)
         return d.root_pos_w + quat_rotate(d.root_quat_w, off), quat_mul(d.root_quat_w, rot)
 
+    def _depth_image(self):
+        return self._camera.data.output["distance_to_camera"]
+
+    def _rerender_camera(self):
+        # The camera copies the annotator only for envs marked outdated, which the step's scene update has
+        # already cleared, so update() is what re-reads the new render.
+        self.sim.render()
+        self._camera.update(0.0, force_recompute=True)
+
     def _camera_readings(self, pos, yaw):
+        try:
+            depth, renders = read_depth_skipping_blank(self._depth_image, self._rerender_camera,
+                                                       self.cfg.camera_max_rerenders)
+        except RuntimeError:
+            # Count the failed read too, so the end-of-run total includes the read that aborted the run.
+            self.blank_depth_steps += 1
+            raise
+        if renders:
+            self.blank_depth_steps += 1
+            if self.blank_depth_steps in (1, 10, 100) or self.blank_depth_steps % 1000 == 0:
+                print(f"[NavEnv] all-zero depth image re-rendered on {self.blank_depth_steps} reads so far",
+                      flush=True)
         data = self._camera.data
-        depth = data.output["distance_to_camera"]
         if self._rays is None:
             self._rays = pixel_rays(data.intrinsic_matrices, depth.shape[1], depth.shape[2])
         drone_w = pos + self.scene.env_origins
@@ -525,6 +547,10 @@ class NavEnvWrapper:
     @property
     def pre_reset_state(self):
         return self.env.pre_reset_state
+
+    @property
+    def blank_depth_steps(self):
+        return self.env.blank_depth_steps
 
     @property
     def target(self):

@@ -14,6 +14,7 @@ distance readings (one forward OAK-D-Lite-like depth camera, 73° HFOV, binned i
 | `train_isaac.py` | training entry point (resume from a 2D checkpoint to fine-tune) |
 | `eval_isaac.py` / `eval_core.py` | greedy evaluation; outcome rates, crash kinds, gap groups, camera-vs-geometry reading error |
 | `step_response.py` / `response_fit.py` | Phase 0: measure the drone's lag, acceleration and delay |
+| `render_backend.py` | renders with D3D12 on Windows, see below |
 
 The settings must match the 2D policy: `--camera_count 1 --sensor_min_range 0.4 --obs_velocity 1`.
 `--sensor geometry` feeds the policy exact 2D readings at the Isaac pose; the gap between the camera run and
@@ -23,6 +24,11 @@ The entry points take their defaults from `isaac_config.py`, not from the 2D def
 It splits the fields into the task, meaning the state, sensors and reward, and training, meaning the learning rate, replay and decay.
 A task value follows 2D once an Isaac experiment confirms it, and a training value is tuned for Isaac alone.
 Importing the file fails when a `DQNConfig` field is not listed there, and `python isaac_nav/test_isaac_config.py` checks it without Isaac Sim.
+
+On Windows every entry point renders with D3D12, because Vulkan returned all-zero depth images on alternate frames once the tiled camera image grew past about 800x600, which 256 envs at 80x60 already exceeds.
+Pass `--kit_args="--/app/vulkan=true"` to keep Vulkan, and Linux always keeps it. The `=` matters, since argparse reads a separate value that starts with `--` as another option.
+Whatever the backend, `nav_env.py` renders again when an env's depth image is entirely zero and raises if two more renders leave it blank, so a missing frame never reaches the policy as free space.
+The training and evaluation logs end with how many camera reads needed that. `python isaac_nav/test_depth_guard.py` and `python isaac_nav/test_render_backend.py` test both parts without Isaac Sim.
 
 ## Run order
 

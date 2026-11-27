@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 
 from isaaclab.app import AppLauncher  # noqa: E402
 from isaac_config import add_config_args, config_from_args  # noqa: E402
+from render_backend import prefer_d3d12_on_windows  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--num_envs", type=int, default=4)
@@ -27,6 +28,7 @@ parser.add_argument("--csv", type=str, default="step_response.csv")
 add_config_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
+prefer_d3d12_on_windows(args)
 args.enable_cameras = True
 cfg = config_from_args(args)
 cfg.camera_count = 1  # the script flies without obstacles; the camera layout does not matter

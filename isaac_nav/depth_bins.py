@@ -47,6 +47,29 @@ def pixel_rays(intrinsics, height, width):
     return d / d.norm(dim=-1, keepdim=True)
 
 
+def read_depth_skipping_blank(read, rerender, max_rerenders):
+    """A depth batch (N, H, W) or (N, H, W, 1) in which no env's image is entirely zero.
+
+    A real range is never 0, since with the camera's depth_clipping_behavior "none" no-hit pixels are inf and
+    the near clip is above 0, so an all-zero image is a frame the renderer did not deliver. Rendering once
+    more at the same pose has delivered it.
+    read() returns the current batch and rerender() renders again without stepping physics.
+    Returns (depth, number of re-renders), and raises RuntimeError if an image is still blank after
+    max_rerenders."""
+    depth = read()
+    renders = 0
+    while True:
+        blank = (depth.flatten(1) == 0).all(dim=1)
+        if not bool(blank.any()):
+            return depth, renders
+        if renders == max_rerenders:
+            raise RuntimeError(f"{int(blank.sum())} of {depth.shape[0]} envs still have an all-zero depth "
+                               f"image after {max_rerenders} re-renders")
+        rerender()
+        depth = read()
+        renders += 1
+
+
 def depth_to_bins(distance_to_camera, rays, cam_pos_w, cam_quat_w_ros, drone_pos_w, drone_yaw,
                   half_fov, num_bins, max_range, height_band, ground_z, min_range=0.0, far_clip=None,
                   self_radius=0.0):
