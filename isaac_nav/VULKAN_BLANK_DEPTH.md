@@ -9,7 +9,9 @@ The measurements were made on 2026-11-26 and 2026-11-27 and concern closed-sourc
 - Symptom. On some env steps the `TiledCamera` annotator `distance_to_camera` returns a depth image that is exactly 0.0 in every pixel, for every env at once.
 - Effect. `depth_bins.depth_to_bins` treats a range of 0 as no hit, so every sector reads the 10 m far clip and the policy sees open space. A policy evaluated on such frames flies into obstacles. In training the proximity penalty reads the sensor clearance, so the reward is wrong on those steps too. Crash detection uses the geometry and the contact sensor and is not affected.
 - Trigger. The Vulkan backend on one Windows laptop, once the tiled camera image is larger than about 800x600. D3D12 on the same machine never showed it.
-- Fix. Since `isaac_v8.0.1` (`ee0d719` on `dev_isaac`) every `isaac_nav` entry point renders with D3D12 on Windows, and `NavEnv` re-renders any all-zero image up to twice and raises if it stays blank.
+- Fix, in two layers since `isaac_v8.0.1` (`ee0d719` on `dev_isaac`).
+  - Layer 1 prevents the fault. Every `isaac_nav` entry point renders with D3D12 on Windows.
+  - Layer 2 is the second safeguard. `NavEnv` re-renders any all-zero image up to twice and raises if it stays blank, so a blank frame that gets past layer 1 still never reaches the policy.
 - Unknown. Whether Linux hosts such as Kaggle and Explorer have it. They can only use Vulkan, and the guard's count in their logs is what answers it.
 
 ## Where it was seen
@@ -215,6 +217,8 @@ Anyone who must stay on Vulkan on an affected Windows machine should test it fir
 
 ## The fix in this repo
 
+The fix has two layers. Layer 1 removes the cause on Windows, and layer 2 is the second safeguard for any blank frame that still gets through. Keep both, since neither covers what the other does.
+
 ### Layer 1, D3D12 on Windows
 
 `isaac_nav/render_backend.py` holds `prefer_d3d12_on_windows(args)`.
@@ -227,9 +231,24 @@ Anyone who must stay on Vulkan on an affected Windows machine should test it fir
 - The experience file's comment says Vulkan was enabled to avoid a torch and CUDA 12 error on Windows. A D3D12 training smoke test on the affected laptop hit no such error. If it ever appears, the override above is the way back.
 - `isaac_nav/test_render_backend.py` tests it.
 
-### Layer 2, the re-render guard
+### Layer 2, the re-render guard as the second safeguard
 
-The guard works under either backend and is the only protection on Linux.
+#### Purpose
+
+Layer 1 keeps blank frames from happening. The guard is the second safeguard for every case layer 1 does not cover, and it is not expected to fire in normal use.
+
+- It is the only protection on Linux hosts such as Kaggle and Explorer, which have only Vulkan.
+- It protects a Windows run that forces Vulkan with `--kit_args=--/app/vulkan=true`.
+- It catches an all-zero image from any other cause on either backend, such as a later driver or Isaac Sim version.
+- Without it a blank frame passes silently, since `depth_to_bins` reads it as open space at the far clip and nothing in the run reports it.
+
+Layer 1 is still needed with the guard in place. Under Vulkan on the affected laptop a bad launch was blank on 18 of the probe's 40 steps, and every blank step costs a re-render of about 30 ms at 256 envs.
+
+Under D3D12 the guard re-rendered nothing in the training smoke test on the affected laptop. A count above 0 under D3D12 is therefore a new finding and should be reported together with the log.
+
+Forcing Vulkan showed that it works. The isaac_v1 s8 final checkpoint at 256 envs scored 73.14% under Vulkan without the guard and 97.27% with it, the guard recovering 3089 reads, against 97.46% under D3D12. The table under "Effect on one evaluation" below has the details.
+
+#### How it works
 
 - `depth_bins.read_depth_skipping_blank(read, rerender, max_rerenders)` reads a batch and looks for envs whose image is entirely 0. If it finds any, it re-renders and reads again, up to `max_rerenders` times, and raises `RuntimeError` if an env is still blank. It returns the depth and the number of re-renders.
 - `NavEnv._camera_readings` calls it with `NavEnv._depth_image` and `NavEnv._rerender_camera`, and `NavEnvCfg.camera_max_rerenders` is 2.
