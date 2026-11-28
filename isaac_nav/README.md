@@ -53,5 +53,5 @@ Run python with `-u` whenever an entry point's output goes to a file or a pipe, 
 - Without `-u` the `print` lines never reach the file, most likely because Kit ends the process at shutdown before Python flushes its buffered stdout. The run still exits 0 and its log holds Kit's own startup lines, so it looks finished.
 - Observed on 2026-11-27. Three `eval_isaac.py` runs on the laptop logged no results, and a probe of 8 launches on Explorer inside the Isaac Sim container logged none of its result lines. Run the same way on the laptop, the probe's plain `print` lines were lost and the same lines with `flush=True` all arrived.
 - `train_isaac.py` is safe either way, since it prints every line with `flush=True` and writes `train.log` itself. A local run without `-u` kept all 300 of its episode lines in its stdout copy.
-- `eval_isaac.py` is safe either way since 2026-11-28, because it flushes its result lines and its guard count.
+- `eval_isaac.py`, `step_response.py`, `play_isaac.py` and `camera_debug.py` are safe either way since 2026-11-28, because they print their output with `flush=True`.
 - Before reading an evaluation log, check that it holds the `episodes` line. A log without it lost its output, which says nothing about how the run went.

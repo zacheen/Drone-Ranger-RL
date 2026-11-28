@@ -11,6 +11,7 @@ Velocities are recorded every physics step (100 Hz).
     python isaac_nav/step_response.py --headless
 """
 import argparse
+import functools
 import os
 import sys
 
@@ -65,7 +66,8 @@ try:
     trace = torch.stack(env.env.physics_trace)          # (T, N, 6), every physics step
     dt = env.env.cfg.sim.dt
     phases = [steps * env.env.cfg.decimation for _, steps in SCRIPT]
-    summarize(trace, dt, phases, cfg.forward_speed, cfg.turn_rate, args.csv)
+    # Flushed, since stdout redirected without python -u loses every unflushed line (see the README's run order).
+    summarize(trace, dt, phases, cfg.forward_speed, cfg.turn_rate, args.csv, out=functools.partial(print, flush=True))
 finally:
     env.close()
     app.close()
