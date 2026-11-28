@@ -39,6 +39,7 @@ The training and evaluation logs end with how many camera reads needed that. `py
 python isaac_nav/step_response.py --headless
 
 # 1. zero-shot evaluation of the 2D policy, camera and geometry
+#    defaults are the Isaac evaluation protocol, seed 777, 64 envs x 21 rounds = 1344 episodes
 CK=dqn_2d_standalone_oscillation/runs/C2_cam1_min04/s8/checkpoints/s8_final.pt
 COMMON="--camera_count 1 --sensor_min_range 0.4 --obs_velocity 1 --proximity_clearance sensor --action_history 0 --headless"
 python isaac_nav/eval_isaac.py --checkpoint $CK --sensor camera   $COMMON
@@ -51,5 +52,6 @@ python isaac_nav/train_isaac.py --resume_from $CK --output_dir runs_isaac/ft1 --
 Run python with `-u` whenever an entry point's output goes to a file or a pipe, and through `conda run` also pass `--no-capture-output`.
 - Without `-u` the `print` lines never reach the file, most likely because Kit ends the process at shutdown before Python flushes its buffered stdout. The run still exits 0 and its log holds Kit's own startup lines, so it looks finished.
 - Observed on 2026-11-27. Three `eval_isaac.py` runs on the laptop logged no results, and a probe of 8 launches on Explorer inside the Isaac Sim container logged none of its result lines. Run the same way on the laptop, the probe's plain `print` lines were lost and the same lines with `flush=True` all arrived.
-- `train_isaac.py` is safe either way for what matters, since it writes `train.log` itself. Its stdout copy loses the same lines.
+- `train_isaac.py` is safe either way, since it prints every line with `flush=True` and writes `train.log` itself. A local run without `-u` kept all 300 of its episode lines in its stdout copy.
+- `eval_isaac.py` is safe either way since 2026-11-28, because it flushes its result lines and its guard count.
 - Before reading an evaluation log, check that it holds the `episodes` line. A log without it lost its output, which says nothing about how the run went.

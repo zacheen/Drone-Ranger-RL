@@ -80,7 +80,7 @@ The threshold was located at 64 envs with larger tiles, 3 launches each.
 The rate at 1280x960 drifted within one day on the same machine.
 It was 4 of 21 launches in the first session, then 15 of 17 a few hours later, and 4 of 6 in the final interleaved batch.
 
-`eval_isaac.py` defaults to `--num_envs 256`, so an evaluation run without that flag is already above the threshold.
+`eval_isaac.py` defaulted to `--num_envs 256` until 2026-11-28, so an evaluation run without that flag on older code is already above the threshold. It now defaults to 64 envs, 640x480.
 
 ## How to detect it
 
@@ -92,7 +92,7 @@ It was 4 of 21 launches in the first session, then 15 of 17 a few hours later, a
    - Kit's startup table in stdout carries `Graphics API: D3D12` or `Graphics API: Vulkan`, which is what the renderer really used.
 2. Read the guard's count.
    - `train_isaac.py` ends with `[ISAAC DQN] camera reads re-rendered for an all-zero depth image: N` and `eval_isaac.py` with `[EVAL_ISAAC] camera reads re-rendered for an all-zero depth image: N`. Both print it in a `finally` block, so it is there even when the run ends in an exception.
-   - These lines reach a log file only when python runs with `-u`. `train_isaac.py` also writes its line into `train.log` itself, but `eval_isaac.py` has only stdout.
+   - `eval_isaac.py` flushes its result lines and this count since 2026-11-28, so they reach a log file without `-u`. On older code they reach it only with `-u`. `train_isaac.py` prints every line with `flush=True` and also writes it into `train.log`, so it needs no `-u`.
    - While running, `NavEnv` prints `[NavEnv] all-zero depth image re-rendered on N reads so far` at the 1st, 10th and 100th re-rendered read and at every 1000th after that.
    - The count belongs to one process. A stage split across processes with `--resume_state`, such as a Kaggle chain cut at its session limit, appends one count per process to the same `train.log`, so its total is their sum.
 3. Interpret the count.
