@@ -76,6 +76,7 @@ It was 4 of 21 launches in the first session, then 15 of 17 a few hours later, a
    - Kit's startup table in stdout carries `Graphics API: D3D12` or `Graphics API: Vulkan`, which is what the renderer really used.
 2. Read the guard's count.
    - `train_isaac.py` ends with `[ISAAC DQN] camera reads re-rendered for an all-zero depth image: N` and `eval_isaac.py` with `[EVAL_ISAAC] camera reads re-rendered for an all-zero depth image: N`. Both print it in a `finally` block, so it is there even when the run ends in an exception.
+   - These lines reach a log file only when python runs with `-u`. `train_isaac.py` also writes its line into `train.log` itself, but `eval_isaac.py` has only stdout.
    - While running, `NavEnv` prints `[NavEnv] all-zero depth image re-rendered on N reads so far` at the 1st, 10th and 100th re-rendered read and at every 1000th after that.
    - The count belongs to one process. A stage split across processes with `--resume_state`, such as a Kaggle chain cut at its session limit, appends one count per process to the same `train.log`, so its total is their sum.
 3. Interpret the count.
@@ -99,6 +100,7 @@ That code has no guard and no backend switch, so every Windows run used Vulkan.
 
 This is the diagnostic used during the hunt, with the backend call and the guard count added.
 Save it outside the repo, set `REPO` to the repo root, and run it with the Isaac Lab Python and `OMNI_KIT_ACCEPT_EULA=YES`.
+Its prints flush and its commands pass `-u`. Without either, a probe whose output goes to a file prints nothing at all, as the README's run order explains.
 
 ```python
 import argparse
@@ -123,7 +125,7 @@ try:
     from render_backend import prefer_d3d12_on_windows
     prefer_d3d12_on_windows(args)
 except ImportError:
-    print("[BACKEND] code before isaac_v8.0.1, Kit default")
+    print("[BACKEND] code before isaac_v8.0.1, Kit default", flush=True)
 app = AppLauncher(args).app
 
 import torch
@@ -144,17 +146,17 @@ try:
         zeros.append(int((d.flatten(1).abs().amax(dim=1) == 0).sum()))
         diff = (inner.last_camera_readings - inner.last_geometry_readings).abs().flatten()
         p90.append(round(float(diff.quantile(0.9)), 3))
-    print("[ZEROS]", zeros)
-    print("[P90]", p90)
-    print("[GUARD]", getattr(inner, "blank_depth_steps", "no guard in this code"))
+    print("[ZEROS]", zeros, flush=True)
+    print("[P90]", p90, flush=True)
+    print("[GUARD]", getattr(inner, "blank_depth_steps", "no guard in this code"), flush=True)
 finally:
     env.close()
     app.close()
 ```
 
 ```bash
-REPO=/path/to/repo OMNI_KIT_ACCEPT_EULA=YES python probe_blank_depth.py --headless --num_envs 256
-REPO=/path/to/repo OMNI_KIT_ACCEPT_EULA=YES python probe_blank_depth.py --headless --num_envs 256 --kit_args=--/app/vulkan=true
+REPO=/path/to/repo OMNI_KIT_ACCEPT_EULA=YES python -u probe_blank_depth.py --headless --num_envs 256
+REPO=/path/to/repo OMNI_KIT_ACCEPT_EULA=YES python -u probe_blank_depth.py --headless --num_envs 256 --kit_args=--/app/vulkan=true
 ```
 
 How to read the output
