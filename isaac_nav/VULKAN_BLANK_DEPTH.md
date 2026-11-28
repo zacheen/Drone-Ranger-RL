@@ -2,7 +2,7 @@
 
 This file is written for an agent working on `isaac_nav/`.
 It says how to tell whether a machine has the bug, what is known about the cause, and how the code in this repo handles it.
-The measurements were made on 2026-11-26 and 2026-11-27 and concern closed-source software outside this repo, so check them again after a driver or Isaac Sim upgrade.
+The measurements were made between 2026-11-26 and 2026-11-28 and concern closed-source software outside this repo, so check them again after a driver or Isaac Sim upgrade.
 
 ## Short version
 
@@ -10,7 +10,7 @@ The measurements were made on 2026-11-26 and 2026-11-27 and concern closed-sourc
 - Effect. `depth_bins.depth_to_bins` treats a range of 0 as no hit, so every sector reads the 10 m far clip and the policy sees open space. A policy evaluated on such frames flies into obstacles. In training the proximity penalty reads the sensor clearance, so the reward is wrong on those steps too. Crash detection uses the geometry and the contact sensor and is not affected.
 - Trigger. The Vulkan backend on one Windows laptop, once the tiled camera image is larger than about 800x600. D3D12 on the same machine never showed it.
 - Fix, in two layers since `isaac_v8.0.1` (`ee0d719` on `dev_isaac`).
-  - Layer 1 prevents the fault. Every `isaac_nav` entry point renders with D3D12 on Windows.
+  - Layer 1 prevents the fault. Every `isaac_nav` entry point renders with D3D12 on Windows. A run trained under D3D12 scored the same as one trained under Vulkan, see "Training under D3D12 gives the same result as under Vulkan" below.
   - Layer 2 is the second safeguard. `NavEnv` re-renders any all-zero image up to twice and raises if it stays blank, so a blank frame that gets past layer 1 still never reaches the policy.
 - Not seen on Explorer. Its T4 node under Linux and Vulkan was clean in 6 of 6 launches at 1280x960 and 2 of 2 at 640x480, see "Where it was not seen" below.
 - Unknown. Whether Kaggle has it. It can only use Vulkan too, and the guard's count in its logs is what answers it.
@@ -248,6 +248,24 @@ The fix has two layers. Layer 1 removes the cause on Windows, and layer 2 is the
 - `--kit_args=--/app/vulkan=true` forces Vulkan on Windows. The `=` matters, because argparse reads a separate value starting with `--` as another option and rejects `--kit_args "--/app/vulkan=true"`.
 - The experience file's comment says Vulkan was enabled to avoid a torch and CUDA 12 error on Windows. A D3D12 training smoke test on the affected laptop hit no such error. If it ever appears, the override above is the way back.
 - `isaac_nav/test_render_backend.py` tests it.
+
+#### Training under D3D12 gives the same result as under Vulkan
+
+The arm `ISAAC_BASE_NOCUR_r1`, one 8-obstacle stage of 3000 episodes at 64 envs, was trained twice with the same seed.
+- On the affected laptop on `isaac_v8.0.1` under D3D12, which logged `render_backend=D3D12` and a guard count of 0.
+- Under Vulkan on code before `isaac_v8.0.1`, to episode 2500 on Kaggle and the rest on Explorer resumed from the full state.
+
+Both were evaluated on 2026-11-28 on the laptop under D3D12, on seed 777 with 1344 episodes per checkpoint.
+
+| Training | ep2800 | ep2900 | final | Mean of the three | Crash, mean |
+|---|---|---|---|---|---|
+| Laptop, D3D12 | 96.73% | 96.73% | 97.92% | 97.13% | 2.87% |
+| Kaggle then Explorer, Vulkan | 96.80% | 96.13% | 98.29% | 97.07% | 2.83% |
+
+- The gap is evaluation noise. At 1024 episodes per checkpoint the order was reversed, 96.94% against 97.17%.
+- The guard re-rendered nothing in any of the six evaluations, and the laptop run's camera vs geometry p90 was 0.030 to 0.034 m.
+- The Vulkan run had 4 timeouts in 4032 episodes and the D3D12 run none. Every other failure was a crash.
+- This is one run of each, so it rules out a large platform difference but not a small one.
 
 ### Layer 2, the re-render guard as the second safeguard
 
