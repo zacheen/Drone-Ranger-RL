@@ -12,7 +12,8 @@ The measurements were made on 2026-11-26 and 2026-11-27 and concern closed-sourc
 - Fix, in two layers since `isaac_v8.0.1` (`ee0d719` on `dev_isaac`).
   - Layer 1 prevents the fault. Every `isaac_nav` entry point renders with D3D12 on Windows.
   - Layer 2 is the second safeguard. `NavEnv` re-renders any all-zero image up to twice and raises if it stays blank, so a blank frame that gets past layer 1 still never reaches the policy.
-- Unknown. Whether Linux hosts such as Kaggle and Explorer have it. They can only use Vulkan, and the guard's count in their logs is what answers it.
+- Not seen on Explorer. Its T4 node under Linux and Vulkan was clean in 6 of 6 launches at 1280x960 and 2 of 2 at 640x480, see "Where it was not seen" below.
+- Unknown. Whether Kaggle has it. It can only use Vulkan too, and the guard's count in its logs is what answers it.
 
 ## Where it was seen
 
@@ -27,6 +28,21 @@ The measurements were made on 2026-11-26 and 2026-11-27 and concern closed-sourc
 | Extensions | `omni.replicator.core` 1.12.27 and `omni.syntheticdata` 0.6.13 |
 | Experience file | `isaaclab.python.headless.rendering.kit`, which sets `app.vulkan = true` |
 | Camera | one `TiledCamera` per env, 80x60, `data_types=["distance_to_camera"]`, `depth_clipping_behavior="none"`, clipping range 0.05 to 10 m |
+
+## Where it was not seen
+
+Explorer ran the probe below on `isaac_v8.0.1` code on 2026-11-27, as Slurm job 12210242.
+
+| Item | Value |
+|---|---|
+| Node | d1025, Linux, Apptainer image `isaac-sim_5.1.0.sif` with Isaac Lab v2.3.2 |
+| GPU | Tesla T4 with 15 GB, driver 570.86.15 |
+| Backend | Vulkan, the only one on Linux |
+
+- Six launches at 256 envs, 1280x960 tiled, were all clean, with `[GUARD] 0` and no blank env on any of the 40 steps. On the affected laptop the same probe under Vulkan was blank in 4 of 6 launches of its final interleaved batch.
+- Two launches at 64 envs, 640x480, were clean too.
+- The six 256-env launches gave the same per-step p90 to the millimetre. The 64-env p90 over the first 10 steps matched a D3D12 run of the probe on the laptop to the millimetre, so the depth itself agrees across the two machines.
+- Six clean launches make a rate as high as the laptop's unlikely, but they cannot rule out a rare fault. The guard's count in Explorer logs keeps checking it.
 
 ## What a blank frame looks like
 
@@ -289,7 +305,7 @@ For another branch or project that renders an Isaac Lab `TiledCamera`
 1. Run the unit tests in the plain training env with `python isaac_nav/test_depth_guard.py` and `python isaac_nav/test_render_backend.py`.
 2. Run the probe or `eval_isaac.py` at 256 envs with the default backend over several launches. A healthy machine gives `[GUARD] 0`.
 3. On Windows, repeat with `--kit_args=--/app/vulkan=true` to learn whether that machine has the Vulkan fault. A nonzero count with an evaluation result close to the D3D12 one means the guard is doing its job.
-4. On Linux only Vulkan exists. Run the probe at 256 envs over at least 5 launches and report the count.
+4. On Linux only Vulkan exists. Run the probe at 256 envs over at least 5 launches and report the count. Explorer passed this check, as "Where it was not seen" says.
 
 ## What this means for earlier results
 
