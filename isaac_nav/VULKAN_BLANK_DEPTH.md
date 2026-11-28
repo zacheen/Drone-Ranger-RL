@@ -181,7 +181,7 @@ How to read the output
 - `[GUARD]` is the number of reads the guard re-rendered, on code that has the guard.
 
 Run each condition in at least 5 separate launches and interleave the conditions, because the fault is decided per launch.
-The pre-guard form of this script ran on `13ba972`. The two added lines, the backend call and the `[GUARD]` print, were not run in this exact form.
+The pre-guard form of this script ran on `13ba972`. This form, with plain `print` lines and `python -u`, ran in 8 launches on Explorer on `isaac_v8.0.1` code on 2026-11-27.
 
 ## What is known about the cause
 
@@ -246,21 +246,21 @@ The fix has two layers. Layer 1 removes the cause on Windows, and layer 2 is the
 - On Linux it changes nothing, since Linux has no D3D12.
 - It prints the backend and returns its name, and `train_isaac.py` logs that name in its header.
 - `--kit_args=--/app/vulkan=true` forces Vulkan on Windows. The `=` matters, because argparse reads a separate value starting with `--` as another option and rejects `--kit_args "--/app/vulkan=true"`.
-- The experience file's comment says Vulkan was enabled to avoid a torch and CUDA 12 error on Windows. A D3D12 training smoke test on the affected laptop hit no such error. If it ever appears, the override above is the way back.
+- The experience file's comment says Vulkan was enabled to avoid a torch and CUDA 12 error on Windows. A full 3000-episode training run under D3D12 on the affected laptop hit no such error, see "Training under D3D12 gives the same result as under Vulkan" below. If it ever appears, the override above is the way back.
 - `isaac_nav/test_render_backend.py` tests it.
 
 #### Training under D3D12 gives the same result as under Vulkan
 
-The arm `ISAAC_BASE_NOCUR_r1`, one 8-obstacle stage of 3000 episodes at 64 envs, was trained twice with the same seed.
-- On the affected laptop on `isaac_v8.0.1` under D3D12, which logged `render_backend=D3D12` and a guard count of 0.
-- Under Vulkan on code before `isaac_v8.0.1`, to episode 2500 on Kaggle and the rest on Explorer resumed from the full state.
+The arm `ISAAC_BASE_NOCUR`, one 8-obstacle stage of 3000 episodes at 64 envs, was trained twice with seed 1.
+- `ISAAC_BASE_NOCUR_r2` on the affected laptop on `isaac_v8.0.1` under D3D12, which logged `render_backend=D3D12` and a guard count of 0.
+- `ISAAC_BASE_NOCUR_r1` under Vulkan on code before `isaac_v8.0.1`, to episode 2500 on Kaggle and the rest on Explorer resumed from the full state.
 
 Both were evaluated on 2026-11-28 on the laptop under D3D12, on seed 777 with 1344 episodes per checkpoint.
 
 | Training | ep2800 | ep2900 | final | Mean of the three | Crash, mean |
 |---|---|---|---|---|---|
-| Laptop, D3D12 | 96.73% | 96.73% | 97.92% | 97.13% | 2.87% |
-| Kaggle then Explorer, Vulkan | 96.80% | 96.13% | 98.29% | 97.07% | 2.83% |
+| r2, laptop, D3D12 | 96.73% | 96.73% | 97.92% | 97.13% | 2.87% |
+| r1, Kaggle then Explorer, Vulkan | 96.80% | 96.13% | 98.29% | 97.07% | 2.83% |
 
 - The gap is evaluation noise. At 1024 episodes per checkpoint the order was reversed, 96.94% against 97.17%.
 - The guard re-rendered nothing in any of the six evaluations, and the laptop run's camera vs geometry p90 was 0.030 to 0.034 m.
@@ -280,7 +280,7 @@ Layer 1 keeps blank frames from happening. The guard is the second safeguard for
 
 Layer 1 is still needed with the guard in place. Under Vulkan on the affected laptop a bad launch was blank on 18 of the probe's 40 steps, and every blank step costs a re-render of about 30 ms at 256 envs.
 
-Under D3D12 the guard re-rendered nothing in the training smoke test on the affected laptop. A count above 0 under D3D12 is therefore a new finding and should be reported together with the log.
+Under D3D12 the guard re-rendered nothing in a full 3000-episode training run on the affected laptop or in the evaluations of its checkpoints. A count above 0 under D3D12 is therefore a new finding and should be reported together with the log.
 
 Forcing Vulkan showed that it works. The isaac_v1 s8 final checkpoint at 256 envs scored 73.14% under Vulkan without the guard and 97.27% with it, the guard recovering 3089 reads, against 97.46% under D3D12. The table under "Effect on one evaluation" below has the details.
 
