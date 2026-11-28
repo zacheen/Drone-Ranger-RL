@@ -964,10 +964,10 @@ Paired by run with v8, it scored higher in every run.
 | r3 | 99.28 / 99.21 | 99.84 / 99.84 | 0.67 | 0.10 |
 | mean | 99.24 / 99.16 | 99.87 / 99.84 | 0.70 | 0.10 |
 
-- The same package was first tested on the setup before v8 with a curriculum of 1, 3, 5 and 8 at 1500 episodes each. Paired by run with V78_3D_ISAAC_C1500, its final was higher by 1.32, 0.46, 0.46 and 0.50, winning all 4 runs.
+- The same package was tested on the setup before v8 with a curriculum of 1, 3, 5 and 8 at 1500 episodes each. Paired by run with V78_3D_ISAAC_C1500, its final was higher by 1.32, 0.46, 0.46 and 0.50, winning all runs.
 - The two settings were not tested apart, so the gain belongs to the package. `V81_PROXSENSOR` reruns v8.1 with the proximity penalty back on the sensor reading, which separates the two, and has no result yet.
 
-**Most of v8.1's remaining failures are fast crashes into a gap.** Replaying the best checkpoint of each run, 40 of 30,000 episodes failed, 14 in r1, 10 in r2 and 16 in r3.
+**Most of v8.1's failures are fast crashes into a gap.** Replaying the best checkpoint of each run, 40 of 30,000 episodes failed, 14 in r1, 10 in r2 and 16 in r3.
 
 | Type | Episodes | Share | Detail |
 |---|---|---|---|
