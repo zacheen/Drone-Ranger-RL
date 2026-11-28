@@ -921,6 +921,45 @@ Every table from here on is 8 obstacles, seed 777, 10,000 layouts, 3 runs traine
 - 10 bins and a third camera met fewer gaps and gained about 1 point of hard-group final, mostly from v7.2 r2's dip to 94.83, so neither went in. A third camera is a hardware decision left to the user.
 - Attention beat its control on every baseline it ran on, with a shrinking margin, but its 3-obstacle stage took about 6 hours on Kaggle against about 2.5 without it. It is rerun only at a major baseline version, for 2 runs.
 
+## Why baseline v8 and v8.1 look the way they do
+
+| Version | Commit | Change from the one before | Arm |
+|---|---|---|---|
+| baseline v8 | `826f7f2` | the hardware conditions of the real drone, and no curriculum | V78_3D_ISAAC_NOCUR |
+| baseline v8.1 | `ec4a55c` | the proximity penalty on the true nearest surface distance, and the 3 previous actions in the state | V8_PROXTRUE_AH3 |
+
+**v8 makes the simulation match the real drone.** These changes are facts of the hardware with nothing to choose between, so they went into the baseline without a comparison to v7.8.
+- One 73 degree camera facing forward, matching one OAK-D Lite.
+- Readings closer than 0.4 m report 0.4 m, because a stereo camera cannot resolve depth that close.
+- Each episode draws its own inertia, a time constant of 0.1 to 0.3 s, a peak acceleration of 3 to 6 m/s^2 and a command delay of 1 to 4 steps. The ranges cover the step response measured in Isaac, a delay of 0.325 s, a time constant of 0.115 s and a peak acceleration of 3.41 m/s^2.
+- The forward and sideways velocity in the body frame are added to the state.
+
+**Where 2D still differs from Isaac.**
+- 2D computes the readings from geometry, while Isaac takes them from a depth image.
+- Isaac can crash from height and tilt, two failures 2D does not have.
+- Isaac flies one airframe and draws no inertia.
+
+**v8 trains with no curriculum.** Each way of training ran 3 times, scored at 8 obstacles.
+
+| Arm | Training | best | final |
+|---|---|---|---|
+| V78_3D_ISAAC_NOCUR | 8 obstacles directly for 3000 episodes | 99.24 | 99.16 |
+| V78_3D_ISAAC_FULL | the full curriculum, 0, 1, 2, 3, 5 and 8 | 98.99 | 99.17 |
+| V78_3D_ISAAC_C1500 | 1, 3, 5 and 8 at 1500 episodes each | 99.13 | 99.04 |
+
+- The finals differ by less than 0.15, so the simplest and fastest, NOCUR, was chosen. Every new arm since trains 8 obstacles directly for 3000 episodes and is compared with its control run by run.
+
+**v8.1 adds two settings, tested as one package.** Its three finals were 99.84, 99.85 and 99.84, a mean best of 99.87 and final of 99.84 against 99.24 and 99.16 for v8, higher in every run, with the crash rate at best falling from 0.70 to 0.10. The same package also won all 4 runs on the setup before v8 with a 1, 3, 5, 8 curriculum. The two settings were not tested apart, so the gain belongs to the package.
+- **The 3 previous actions.** A command takes effect up to 4 steps late, so without the action history the network cannot see a command it has issued that has not yet acted.
+- **The proximity penalty on the true distance.** v8 took the smallest sensor reading, which stops shrinking inside 0.4 m, so the penalty stopped growing once an obstacle came within 0.4 m and the most dangerous stretch went unpenalized.
+
+**The true distance includes obstacles the camera cannot see.** The reward is not a model input and is used only for training in simulation, so the real drone never needs this distance. The question becomes whether this reward is reasonable and whether the model can learn from it. The model cannot see such an obstacle, so the same view is sometimes penalized and sometimes not, and what it learns is the average cost of that kind of view.
+- The benefit is that it may learn not to stop in open places where it is easy to be hit from the side.
+- The cost is that where this cost has almost nothing to do with the view, it is only noise and makes the Q-values harder to learn.
+- With static obstacles, the unseen ones are mostly obstacles already passed, so the effect should be small. With moving obstacles more of them approach from the side and behind, so this trade-off may matter more. Which effect is larger has not been tested.
+
+The hard group was not measured for v8 or v8.1.
+
 ## Evidence on the two core problems
 
 This section also includes the ablations from before baseline_v2. The numbers come from these sources.
