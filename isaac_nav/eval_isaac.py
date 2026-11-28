@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 
 from isaaclab.app import AppLauncher  # noqa: E402
 from isaac_config import add_config_args, config_from_args  # noqa: E402
+from render_backend import prefer_d3d12_on_windows  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", type=str, required=True)
@@ -29,6 +30,7 @@ parser.add_argument("--seed", type=int, default=777)
 add_config_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
+prefer_d3d12_on_windows(args)
 args.enable_cameras = True
 cfg = config_from_args(args)
 
@@ -77,5 +79,6 @@ try:
         print(f"[ROBOT] extent unavailable: {e}")
     evaluate(env, q_net, cfg, rounds=args.rounds)
 finally:
+    print(f"[EVAL_ISAAC] camera reads re-rendered for an all-zero depth image: {env.blank_depth_steps}")
     env.close()
     app.close()

@@ -19,8 +19,9 @@ step, so the definitions cannot drift apart:
 One environment step is one 0.1 s decision: the chosen command is held for `decimation` physics steps of
 sim.dt (10 x 0.01 s), the camera renders once, then the state and reward are computed.
 
-State (19 values, as a 2D checkpoint trained with --camera_count 1 --obs_velocity 1 expects):
+State (19 values with --action_history 0, as a 2D checkpoint trained with --camera_count 1 --obs_velocity 1 expects):
   5 depth readings | previous action (7) | pose change over 2 s (3) | target dx, dy | velocity forward, left
+With --action_history k, 7 * k values of earlier actions follow the previous action, so Isaac's default of 3 gives 40.
 """
 from __future__ import annotations
 
@@ -45,13 +46,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "dqn_2d_standalone_oscillation"))
 sys.path.insert(0, HERE)
 
-from dqn_config import DQNConfig, SPEED_FRACTIONS  # noqa: E402
+from dqn_config import DQNConfig  # noqa: E402
 from dqn_2d_env import (  # noqa: E402
-    DT, DRONE_RADIUS, MAX_OBSTACLES, MAX_SENSE_RANGE, NUM_CYLINDERS, OUT_OF_BOUNDS_DIST, REACHED_THRESHOLD,
-    SENSOR_HALF_FOV, CAMERA_BINS, CYLINDER_RADII, DroneNav2DEnv)
+    DT, DRONE_RADIUS, MAX_OBSTACLES, MAX_SENSE_RANGE, NUM_CYLINDERS, OUT_OF_BOUNDS_DIST, PREV_ACTION_DIM,
+    REACHED_THRESHOLD, SENSOR_HALF_FOV, CAMERA_BINS, CYLINDER_RADII, DroneNav2DEnv, encode_action)
 from crash_causes import CRASH_CAUSES  # noqa: E402
 from obstacle_geometry import obstacle_surface_distance  # noqa: E402
-from depth_bins import depth_to_bins, pixel_rays, quat_mul, quat_rotate  # noqa: E402
+from depth_bins import depth_to_bins, pixel_rays, quat_mul, quat_rotate, read_depth_skipping_blank  # noqa: E402
 from graphed_multirotor import GraphedMultirotor  # noqa: E402
 
 SENSORS = ("camera", "geometry")
@@ -93,6 +94,7 @@ class NavEnvCfg(DirectRLEnvCfg):
     height_band: float = 0.5        # hit points kept within this many metres of the drone's height
     ground_z: float = 0.15          # hit points at or below this height are ground
     camera_self_radius: float = 0.3  # hit points this close to the drone's center are its own airframe
+    camera_max_rerenders: int = 2   # extra renders allowed for a step whose depth image came back all zero
     # Camera mode also computes the exact geometry readings, which only diagnostics read.
     # False skips that and leaves last_geometry_readings None, which eval_core.py and
     # camera_debug.py cannot handle, so only training turns it off.
@@ -127,22 +129,26 @@ class NavEnv(DirectRLEnv):
         self.dqn_cfg = dqn_cfg
         self.num_obstacles = num_obstacles
         self.sensor = sensor
+        self.blank_depth_steps = 0  # camera reads that needed a re-render, see _camera_readings
         self.book = None  # created after the scene exists; _reset_idx is a no-op until then
-        cfg.observation_space = CAMERA_BINS * dqn_cfg.camera_count + 7 + 3 + 2 + (2 if dqn_cfg.obs_velocity else 0)
+        cfg.observation_space = (CAMERA_BINS * dqn_cfg.camera_count + PREV_ACTION_DIM * (1 + dqn_cfg.action_history)
+                                 + 3 + 2 + (2 if dqn_cfg.obs_velocity else 0))
         super().__init__(cfg, render_mode, **kwargs)
 
         n, dev = self.num_envs, self.device
         self.book = DroneNav2DEnv(num_envs=n, cfg=dqn_cfg, device=dev, num_obstacles=num_obstacles,
                                   distance_mode="ground_truth")
         self.state_dim = cfg.observation_space
+        # The camera replaces the book's readings one for one, and the velocity is appended here.
+        if self.state_dim != self.book.state_dim + (2 if dqn_cfg.obs_velocity else 0):
+            raise RuntimeError(f"Isaac state size {self.state_dim} does not match the 2D env's {self.book.state_dim}")
         self.max_steps = self.book.max_steps
 
         self._vx_cmd = torch.zeros(n, device=dev)
         self._yaw_rate_cmd = torch.zeros(n, device=dev)
         self._applied_yaw_rate = torch.zeros(n, device=dev)
-        self._chosen_prev_action = torch.zeros(n, 7, device=dev)
+        self._chosen_prev_action = torch.zeros(n, PREV_ACTION_DIM, device=dev)
         self._actions = torch.zeros(n, 3, device=dev)
-        self._speeds = torch.tensor(SPEED_FRACTIONS, device=dev) * dqn_cfg.forward_speed
 
         alloc = torch.tensor([
             [1.0, 1.0, 1.0, 1.0],
@@ -222,11 +228,7 @@ class NavEnv(DirectRLEnv):
         # Written in place, since the controller graph reads these buffers by address.
         self._vx_cmd.copy_(((torch.tanh(actions[:, 0]) + 1.0) / 2.0) * cfg.max_xy_vel)
         self._yaw_rate_cmd.copy_(torch.tanh(actions[:, 2]) * cfg.max_yaw_rate)
-        turn = torch.sign(self._yaw_rate_cmd)
-        speed = (self._vx_cmd.unsqueeze(-1) - self._speeds).abs().argmin(dim=-1)
-        self._chosen_prev_action = torch.cat([
-            torch.stack([turn == 0, turn > 0, turn < 0], dim=-1).float(),
-            torch.nn.functional.one_hot(speed, len(SPEED_FRACTIONS)).float()], dim=-1)
+        self._chosen_prev_action = encode_action(self._vx_cmd, self._yaw_rate_cmd, cfg.forward_speed)
 
     def _apply_action(self):
         d = self._robot.data
@@ -349,9 +351,29 @@ class NavEnv(DirectRLEnv):
         rot = torch.tensor(CAMERA_ROT_ROS, device=self.device).expand(n, 4)
         return d.root_pos_w + quat_rotate(d.root_quat_w, off), quat_mul(d.root_quat_w, rot)
 
+    def _depth_image(self):
+        return self._camera.data.output["distance_to_camera"]
+
+    def _rerender_camera(self):
+        # The camera copies the annotator only for envs marked outdated, which the step's scene update has
+        # already cleared, so update() is what re-reads the new render.
+        self.sim.render()
+        self._camera.update(0.0, force_recompute=True)
+
     def _camera_readings(self, pos, yaw):
+        try:
+            depth, renders = read_depth_skipping_blank(self._depth_image, self._rerender_camera,
+                                                       self.cfg.camera_max_rerenders)
+        except RuntimeError:
+            # Count the failed read too, so the end-of-run total includes the read that aborted the run.
+            self.blank_depth_steps += 1
+            raise
+        if renders:
+            self.blank_depth_steps += 1
+            if self.blank_depth_steps in (1, 10, 100) or self.blank_depth_steps % 1000 == 0:
+                print(f"[NavEnv] all-zero depth image re-rendered on {self.blank_depth_steps} reads so far",
+                      flush=True)
         data = self._camera.data
-        depth = data.output["distance_to_camera"]
         if self._rays is None:
             self._rays = pixel_rays(data.intrinsic_matrices, depth.shape[1], depth.shape[2])
         drone_w = pos + self.scene.env_origins
@@ -394,7 +416,7 @@ class NavEnv(DirectRLEnv):
         bk.pos, bk.yaw = pos[:, :2].clone(), yaw.clone()
         bk.step_count += 1
         bk._update_pose_similarity()
-        bk.prev_action = self._chosen_prev_action.clone()
+        bk.record_action(self._chosen_prev_action)
         state, dist = self._build_state(pos, yaw, vel_body)
 
         if self.num_obstacles > 0:
@@ -525,6 +547,10 @@ class NavEnvWrapper:
     @property
     def pre_reset_state(self):
         return self.env.pre_reset_state
+
+    @property
+    def blank_depth_steps(self):
+        return self.env.blank_depth_steps
 
     @property
     def target(self):
