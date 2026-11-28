@@ -17,6 +17,7 @@ distance readings (one forward OAK-D-Lite-like depth camera, 73° HFOV, binned i
 | `render_backend.py` | renders with D3D12 on Windows, see below |
 
 The settings must match the 2D policy: `--camera_count 1 --sensor_min_range 0.4 --obs_velocity 1`.
+Isaac's defaults hold baseline v8.1's `--proximity_clearance true --action_history 3` since `isaac_v8.1`, so a checkpoint trained before it needs `--proximity_clearance sensor --action_history 0`.
 `--sensor geometry` feeds the policy exact 2D readings at the Isaac pose; the gap between the camera run and
 the geometry run is what the camera costs, and the gap between geometry and 2D is what the dynamics cost.
 
@@ -39,7 +40,7 @@ python isaac_nav/step_response.py --headless
 
 # 1. zero-shot evaluation of the 2D policy, camera and geometry
 CK=dqn_2d_standalone_oscillation/runs/C2_cam1_min04/s8/checkpoints/s8_final.pt
-COMMON="--camera_count 1 --sensor_min_range 0.4 --obs_velocity 1 --headless"
+COMMON="--camera_count 1 --sensor_min_range 0.4 --obs_velocity 1 --proximity_clearance sensor --action_history 0 --headless"
 python isaac_nav/eval_isaac.py --checkpoint $CK --sensor camera   $COMMON
 python isaac_nav/eval_isaac.py --checkpoint $CK --sensor geometry $COMMON
 

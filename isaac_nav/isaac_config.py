@@ -2,8 +2,8 @@
 
 DQNConfig in dqn_config.py defines the fields and their meaning for both sides, but its defaults are the 2D
 baseline and change whenever 2D promotes one. The Isaac entry points take their defaults from here instead, so
-a 2D default reaches Isaac only when this file changes. The values start at the 2D defaults of the sync point
-sep_dev (baseline v8, 826f7f2).
+a 2D default reaches Isaac only when this file changes. The values started at the 2D defaults of the sync point
+sep_dev (baseline v8, 826f7f2), and isaac_v8.1 took proximity_clearance and action_history from baseline v8.1.
 
 Every field must be listed. A field added to or removed from DQNConfig makes the import fail, since a missing
 one would silently take the 2D default.
@@ -29,7 +29,8 @@ TASK_DEFAULTS = {
     "proximity_margin": 0.3,
     "proximity_shape": "inverse_square",
     "proximity_min_clearance": 0.03,
-    "proximity_clearance": "sensor",
+    # isaac_v8.0 used "sensor". Resuming an earlier run with --resume_state, or keeping its reward, needs it back.
+    "proximity_clearance": "true",
     "proximity_travel_ref": 0.15,
     # Read only by the 2D InertialDroneNav2DEnv. Isaac's dynamics come from its own physics.
     "inertia_tau_min": 0.1,
@@ -43,8 +44,8 @@ TASK_DEFAULTS = {
     "obs_velocity": 1,
     "camera_count": 1,
     "sensor_min_range": 0.4,
-    # nav_env.py sizes Isaac's state without action history and never advances it, so 3 would not run.
-    "action_history": 0,
+    # isaac_v8.0 used 0. A checkpoint trained with 0 loads only with --action_history 0.
+    "action_history": 3,
 }
 
 # How the policy is trained. Isaac collects from parallel envs at its own rate, so these may be tuned apart

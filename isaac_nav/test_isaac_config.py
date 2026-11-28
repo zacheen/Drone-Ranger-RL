@@ -34,8 +34,8 @@ def test_values_have_the_field_types():
 
 
 def test_cli_overrides_a_default():
-    cfg = _parse(["--learning_rate", "0.0005", "--proximity_clearance", "true"])
-    assert cfg.learning_rate == 0.0005 and cfg.proximity_clearance == "true"
+    cfg = _parse(["--learning_rate", "0.0005", "--proximity_clearance", "sensor", "--action_history", "0"])
+    assert cfg.learning_rate == 0.0005 and cfg.proximity_clearance == "sensor" and cfg.action_history == 0
     assert cfg.weight_decay == ic.ISAAC_DEFAULTS["weight_decay"]
 
 
