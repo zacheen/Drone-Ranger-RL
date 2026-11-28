@@ -941,17 +941,43 @@ Every table from here on is 8 obstacles, seed 777, 10,000 layouts, 3 runs traine
 
 **v8 trains with no curriculum.** Each way of training ran 3 times, scored at 8 obstacles.
 
-| Arm | Training | best | final |
-|---|---|---|---|
-| V78_3D_ISAAC_NOCUR | 8 obstacles directly for 3000 episodes | 99.24 | 99.16 |
-| V78_3D_ISAAC_FULL | the full curriculum, 0, 1, 2, 3, 5 and 8 | 98.99 | 99.17 |
-| V78_3D_ISAAC_C1500 | 1, 3, 5 and 8 at 1500 episodes each | 99.13 | 99.04 |
+| Arm | Training | best | final | Crash rate at best |
+|---|---|---|---|---|
+| V78_3D_ISAAC_NOCUR | 8 obstacles directly for 3000 episodes | 99.24 | 99.16 | 0.70 |
+| V78_3D_ISAAC_FULL | the full curriculum, 0, 1, 2, 3, 5 and 8 | 98.99 | 99.17 | 0.95 |
+| V78_3D_ISAAC_C1500 | 1, 3, 5 and 8 at 1500 episodes each | 99.13 | 99.04 | 0.76 |
+
+- v7.8 scored 99.99 best and 99.97 final with a crash rate of 0.00, so the move to the real drone's conditions cost about 0.8 points of success, nearly all of it crashes.
 
 - The finals differ by less than 0.15, so the simplest and fastest, NOCUR, was chosen. Every new arm since trains 8 obstacles directly for 3000 episodes and is compared with its control run by run.
 
-**v8.1 adds settings, tested as one package.** It scored a mean best of 99.87 and final of 99.84 against 99.24 and 99.16 for v8, higher in every run, with the crash rate at best falling from 0.70 to 0.10. The same package also won all 4 runs on the setup before v8 with a 1, 3, 5, 8 curriculum. The gain belongs to the package.
+**v8.1 adds two settings, tested as one package.**
 - **The 3 previous actions.** A command takes effect up to 4 steps late, so without the action history the network cannot see a command it has issued that has not yet acted.
 - **The proximity penalty on the true distance.** v8 took the smallest sensor reading, which stops shrinking inside 0.4 m, so the penalty stopped growing and the most dangerous stretch went unpenalized.
+
+Paired by run with v8, it scored higher in every run.
+
+| Run | v8 best / final | v8.1 best / final | v8 crash rate at best | v8.1 crash rate at best |
+|---|---|---|---|---|
+| r1 | 99.30 / 99.15 | 99.86 / 99.84 | 0.59 | 0.10 |
+| r2 | 99.14 / 99.13 | 99.90 / 99.85 | 0.83 | 0.10 |
+| r3 | 99.28 / 99.21 | 99.84 / 99.84 | 0.67 | 0.10 |
+| mean | 99.24 / 99.16 | 99.87 / 99.84 | 0.70 | 0.10 |
+
+- The same package was first tested on the setup before v8 with a curriculum of 1, 3, 5 and 8 at 1500 episodes each. Paired by run with V78_3D_ISAAC_C1500, its final was higher by 1.32, 0.46, 0.46 and 0.50, winning all 4 runs.
+- The two settings were not tested apart, so the gain belongs to the package. `V81_PROXSENSOR` reruns v8.1 with the proximity penalty back on the sensor reading, which separates the two, and has no result yet.
+
+**Most of v8.1's remaining failures are fast crashes into a gap.** Replaying the best checkpoint of each run, 40 of 30,000 episodes failed, 14 in r1, 10 in r2 and 16 in r3.
+
+| Type | Episodes | Share | Detail |
+|---|---|---|---|
+| Crash in a gap | 26 | 65% | 62% with full speed, 1.5 m/s, as the last action before contact, at step 76 on average |
+| Stopped until timeout | 5 | 12% | a mean 3.35 m from the target, stopped on 89% of steps |
+| Timeout far from the target | 3 | 7% | a mean 3.33 m from the target |
+| Crash into an obstacle out of view | 2 | 5% | the obstacle outside the view at the last step |
+| Crash into an obstacle in view ahead | 2 | 5% | |
+| Swinging | 1 | 3% | |
+| Circling near the target | 1 | 3% | |
 
 **The true distance includes obstacles the camera cannot see.** The reward is not a model input and is used only for training in simulation, so the real drone never needs this distance. The question becomes whether this reward is reasonable and whether the model can learn from it. The model cannot see such an obstacle, so the same view is sometimes penalized and sometimes not, and what it learns is the average cost of that kind of view.
 - The benefit is that it may learn not to stop in open places where it is easy to be hit from the side.
