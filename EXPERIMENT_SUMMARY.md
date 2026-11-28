@@ -949,9 +949,9 @@ Every table from here on is 8 obstacles, seed 777, 10,000 layouts, 3 runs traine
 
 - The finals differ by less than 0.15, so the simplest and fastest, NOCUR, was chosen. Every new arm since trains 8 obstacles directly for 3000 episodes and is compared with its control run by run.
 
-**v8.1 adds two settings, tested as one package.** Its three finals were 99.84, 99.85 and 99.84, a mean best of 99.87 and final of 99.84 against 99.24 and 99.16 for v8, higher in every run, with the crash rate at best falling from 0.70 to 0.10. The same package also won all 4 runs on the setup before v8 with a 1, 3, 5, 8 curriculum. The two settings were not tested apart, so the gain belongs to the package.
+**v8.1 adds settings, tested as one package.** It scored a mean best of 99.87 and final of 99.84 against 99.24 and 99.16 for v8, higher in every run, with the crash rate at best falling from 0.70 to 0.10. The same package also won all 4 runs on the setup before v8 with a 1, 3, 5, 8 curriculum. The gain belongs to the package.
 - **The 3 previous actions.** A command takes effect up to 4 steps late, so without the action history the network cannot see a command it has issued that has not yet acted.
-- **The proximity penalty on the true distance.** v8 took the smallest sensor reading, which stops shrinking inside 0.4 m, so the penalty stopped growing once an obstacle came within 0.4 m and the most dangerous stretch went unpenalized.
+- **The proximity penalty on the true distance.** v8 took the smallest sensor reading, which stops shrinking inside 0.4 m, so the penalty stopped growing and the most dangerous stretch went unpenalized.
 
 **The true distance includes obstacles the camera cannot see.** The reward is not a model input and is used only for training in simulation, so the real drone never needs this distance. The question becomes whether this reward is reasonable and whether the model can learn from it. The model cannot see such an obstacle, so the same view is sometimes penalized and sometimes not, and what it learns is the average cost of that kind of view.
 - The benefit is that it may learn not to stop in open places where it is easy to be hit from the side.
