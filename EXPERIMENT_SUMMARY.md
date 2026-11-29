@@ -988,7 +988,7 @@ The hard group was not measured for v8 or v8.1.
 
 ## Isaac Lab training results
 
-The numbers in this section come from the Isaac Lab env in `isaac_nav`, not from 2D. Training used 64 parallel envs and seed 1 on T4 GPUs on Kaggle and Explorer, with 1 run per arm.
+The numbers in this section come from the Isaac Lab env in `isaac_nav`, not from 2D. Training used 64 parallel envs and seed 1 on T4 GPUs on Kaggle and Explorer, with 1 run per arm, plus an r2 of ISAAC_BASE_NOCUR on the laptop.
 
 **How the runs were scored.** Each checkpoint is evaluated on seed 777 with camera readings over 1344 episodes (64 envs for 21 rounds), and the final is the mean of the last 3 checkpoints, as in 2D. A checkpoint gets 1344 episodes rather than the 10,000 of 2D because 10,000 would take about 1.9 hours per arm against about 16 minutes. The mean over 3 checkpoints stays because a single Isaac checkpoint still swings by 2 to 4 points after the training curve levels off. No evaluation met an all-zero depth image.
 
@@ -996,22 +996,26 @@ The numbers in this section come from the Isaac Lab env in `isaac_nav`, not from
 |---|---|---|---|---|---|
 | ISAAC_BASE_r1 | isaac_v8.0 | 1, 3, 5 and 8 at 1500 episodes each | 94.20, 98.36, 97.99 | 96.85 | 3.07 |
 | ISAAC_BASE_NOCUR_r1 | isaac_v8.0 | 8 obstacles directly for 3000 episodes | 96.80, 96.13, 98.29 | 97.07 | 2.83 |
+| ISAAC_BASE_NOCUR_r2 | isaac_v8.0.1 | 8 obstacles directly for 3000 episodes, on the laptop | 96.73, 96.73, 97.92 | 97.13 | 2.87 |
 | ISAAC_AH3_r1 | isaac_v8.1 settings | 1, 3, 5 and 8 at 1500 episodes each | 95.68, 97.69, 97.02 | 96.80 | 3.18 |
 | ISAAC_AH3_NOCUR_r1 | isaac_v8.1 settings | 8 obstacles directly for 3000 episodes | 98.66, 98.59, 98.29 | 98.51 | 1.46 |
 | ISAAC_AH3_CAM_r1 | isaac_v8.1 settings plus the close-range camera | 1, 3, 5 and 8 at 1500 episodes each | 98.29, 97.92, 98.36 | 98.19 | 1.81 |
+| ISAAC_AH3_CAM_NOCUR_r1 | isaac_v8.1 settings plus the close-range camera | 8 obstacles directly for 3000 episodes | 97.02, 98.36, 98.14 | 97.84 | 2.13 |
 
 - isaac_v8.0 holds the task settings of 2D v8. isaac_v8.1 adds the settings of 2D v8.1, the proximity penalty on the true distance and the 3 previous actions in the state.
 - ISAAC_AH3_CAM also moves the camera's near clip from 0.05 m to 0.01 m and the radius dropped as the airframe from 0.3 m to the crash distance of 0.2 m. Before, an obstacle within about 0.3 m of the drone's center was clipped away, its sector read maximum range, and the model saw open space just before the crash.
 
-**The two isaac_v8.1 settings help in Isaac too.** Without the curriculum, ISAAC_AH3_NOCUR scored 1.44 above ISAAC_BASE_NOCUR, and the crash rate fell from 2.83 to 1.46. The user promoted Isaac to isaac_v8.1 (`226a38c` on `dev_isaac`). At that time each checkpoint got 1024 episodes and the gap was 1.11, and rescoring at 1344 episodes kept its direction.
+**The two isaac_v8.1 settings help in Isaac too.** Without the curriculum, ISAAC_AH3_NOCUR scored 1.44 above ISAAC_BASE_NOCUR_r1, and the crash rate fell from 2.83 to 1.46. The user promoted Isaac to isaac_v8.1 (`226a38c` on `dev_isaac`). At that time each checkpoint got 1024 episodes and the gap was 1.11, and rescoring at 1344 episodes kept its direction.
+
+**Training on the laptop gives the same result as on Kaggle and Explorer.** ISAAC_BASE_NOCUR_r2 trained with the same seed on the laptop under D3D12, and r1 on Kaggle and Explorer under Vulkan. The final of r2 is 97.13 against 97.07 for r1, within evaluation noise, since at 1024 episodes per checkpoint the order was reversed. The two runs average 97.10, which ISAAC_AH3_NOCUR beats by 1.41. isaac_v8.0.1 differs from isaac_v8.0 only in the renderer on Windows and a guard against all-zero depth images.
 
 **Isaac is about 1.3 points below 2D v8.1.** 2D v8.1 has a final of 99.84 and ISAAC_AH3_NOCUR 98.51, and nearly all of the gap is crashes.
 
-**The close-range camera scored 1.39 higher under the curriculum.** ISAAC_AH3_CAM_r1 beat ISAAC_AH3_r1, which used the same curriculum, and the crash rate fell from 3.18 to 1.81. ISAAC_AH3_CAM_NOCUR_r1, without the curriculum, is still training. How the real drone handles depth pixels too close to be valid is not settled, so this result measures what seeing that close is worth in simulation and does not decide the hardware setting.
+**The close-range camera led only under the curriculum.** ISAAC_AH3_CAM_r1 beat ISAAC_AH3_r1, which used the same curriculum, by 1.39, and the crash rate fell from 3.18 to 1.81. Without the curriculum, ISAAC_AH3_CAM_NOCUR_r1 scored 97.84 final, 0.67 below the 98.51 of ISAAC_AH3_NOCUR, with a crash rate of 2.13 against 1.46. Each arm ran once, so nothing yet shows that seeing closer helps. How the real drone handles depth pixels too close to be valid is not settled, so this result measures what seeing that close is worth in simulation and does not decide the hardware setting.
 
 ### The curriculum does not help in Isaac
 
-The curriculum of 1, 3, 5 and 8 at 1500 episodes each scored below training 3000 episodes directly, by 0.22 for isaac_v8.0 and 1.71 for isaac_v8.1.
+The curriculum of 1, 3, 5 and 8 at 1500 episodes each scored below training 3000 episodes directly, by 0.22 for isaac_v8.0 and 1.71 for isaac_v8.1. With the close-range camera added to isaac_v8.1, the curriculum scored 0.35 higher.
 
 **The most likely cause is half the training at 8 obstacles.** The curriculum runs 6000 episodes, but only the last 1500 have 8 obstacles, while all 3000 of the direct training do. 2D has already separated the two. With the same number of 8-obstacle episodes, the full curriculum of V78_3D_ISAAC_FULL tied V78_3D_ISAAC_NOCUR at 99.17 against 99.16 final (see "Why baseline v8 and v8.1 look the way they do"). Only V78_3D_ISAAC_C1500, cut to 1500 episodes at 8 obstacles, came out lower at 99.04.
 
@@ -1020,7 +1024,7 @@ The curriculum of 1, 3, 5 and 8 at 1500 episodes each scored below training 3000
 - Each stage takes only the weights of the stage before. The replay buffer starts empty and the learning-rate taper starts over, so the last 1500 episodes rebuild their experience.
 - The stages with fewer obstacles may teach the model to fly fast and straight, a habit it then has to unlearn at 8 obstacles. This one is untested.
 
-**The gaps of the two versions differ a lot and are not fully trusted.** Each arm ran once, and a single checkpoint of ISAAC_BASE_r1 ranges from 94.20 to 98.36. The direction matches 2D, but how much of each gap is noise cannot be told.
+**The gaps of the pairs differ a lot and are not fully trusted.** Each arm ran once, and a single checkpoint of ISAAC_BASE_r1 ranges from 94.20 to 98.36. Two of the three pairs point the same way as 2D, but how much of each gap is noise cannot be told.
 
 **Isaac trains without the curriculum from now on.** The user decided on 2026-11-28 that Isaac trains 8 obstacles directly for 3000 episodes, as 2D v8 does, which halves the training time. Whether a curriculum helps is tested again when an arm's success rate is clearly below the current baseline's. That test runs `3:3000,8:3000` against `8:3000` and `8:6000`, so one control matches the 8-obstacle episodes and the other the total episodes. The user gives the curriculum's last stage 3000 episodes too, to rule out overfitting. The model may over-adapt to the easy stages before it, or training too long at 8 obstacles may make it worse. Only a direct experiment can tell them apart.
 
