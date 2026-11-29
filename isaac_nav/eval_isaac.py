@@ -1,14 +1,17 @@
 """
 Zero-shot (or post-fine-tuning) evaluation of a checkpoint in Isaac Lab.
 
-    python isaac_nav/eval_isaac.py --checkpoint <s8_final.pt> --num_obstacles 8 --num_envs 256 --rounds 4 \
+    python isaac_nav/eval_isaac.py --checkpoint <s8_final.pt> --num_obstacles 8 --num_envs 64 --rounds 21 \
         --camera_count 1 --sensor_min_range 0.4 --obs_velocity 1 --sensor camera --headless
+
+The defaults are the Isaac evaluation protocol, 64 envs x 21 rounds = 1344 episodes on seed 777.
 
 Run it once with --sensor camera and once with --sensor geometry: geometry feeds the policy the 2D env's
 exact readings at the drone's Isaac pose, so the gap between the two runs is what the camera costs, and the
 gap between geometry and the 2D evaluation is what Isaac's dynamics cost.
 """
 import argparse
+import functools
 import os
 import sys
 
@@ -22,8 +25,8 @@ from render_backend import prefer_d3d12_on_windows  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", type=str, required=True)
-parser.add_argument("--num_envs", type=int, default=256)
-parser.add_argument("--rounds", type=int, default=4, help="resets of all envs; episodes = num_envs * rounds")
+parser.add_argument("--num_envs", type=int, default=64)
+parser.add_argument("--rounds", type=int, default=21, help="resets of all envs; episodes = num_envs * rounds")
 parser.add_argument("--num_obstacles", type=int, default=8)
 parser.add_argument("--sensor", choices=("camera", "geometry"), default="camera")
 parser.add_argument("--seed", type=int, default=777)
@@ -77,8 +80,10 @@ try:
         robot_extent()
     except Exception as e:  # noqa: BLE001
         print(f"[ROBOT] extent unavailable: {e}")
-    evaluate(env, q_net, cfg, rounds=args.rounds)
+    # Without a flush, stdout redirected to a file loses every buffered line unless python runs with -u,
+    # most likely because Kit ends the process before Python flushes. Each flush also writes out earlier buffered prints.
+    evaluate(env, q_net, cfg, rounds=args.rounds, log=functools.partial(print, flush=True))
 finally:
-    print(f"[EVAL_ISAAC] camera reads re-rendered for an all-zero depth image: {env.blank_depth_steps}")
+    print(f"[EVAL_ISAAC] camera reads re-rendered for an all-zero depth image: {env.blank_depth_steps}", flush=True)
     env.close()
     app.close()

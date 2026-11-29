@@ -54,7 +54,7 @@ origin = e.scene.env_origins[0].tolist()
 try:
     e.sim.set_camera_view(eye=[origin[0], origin[1] - 8.0, 12.0], target=[origin[0], origin[1], 0.0])
 except Exception as ex:  # noqa: BLE001
-    print(f"[PLAY] could not set the view: {ex}")
+    print(f"[PLAY] could not set the view: {ex}", flush=True)
 
 markers = None
 try:
@@ -67,7 +67,7 @@ try:
             diffuse_color=(0.1, 0.4, 0.95))),
     }))
 except Exception as ex:  # noqa: BLE001
-    print(f"[PLAY] markers unavailable: {ex}")
+    print(f"[PLAY] markers unavailable: {ex}", flush=True)
 
 
 def draw(trail):
@@ -83,7 +83,7 @@ def draw(trail):
 obs, _ = env.reset()
 state = obs["dqn_state"]
 trail, shown, counts = [], 0, {}
-print(f"[PLAY] {args.checkpoint}  sensor={args.sensor}  showing {args.episodes} episodes of env 0")
+print(f"[PLAY] {args.checkpoint}  sensor={args.sensor}  showing {args.episodes} episodes of env 0", flush=True)
 try:
     while app.is_running() and shown < args.episodes:
         t0 = time.time()
@@ -96,7 +96,7 @@ try:
             out = env.last_outcomes()[0]
             counts[out] = counts.get(out, 0) + 1
             shown += 1
-            print(f"[PLAY] episode {shown}: {out}  ({len(trail) + 1} steps)  so far {counts}")
+            print(f"[PLAY] episode {shown}: {out}  ({len(trail) + 1} steps)  so far {counts}", flush=True)
             trail = []
         else:
             p = (e._robot.data.root_pos_w[0]).tolist()

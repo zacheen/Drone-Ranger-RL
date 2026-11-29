@@ -47,26 +47,26 @@ try:
     depth = data.output["distance_to_camera"]
     d = depth[..., 0] if depth.dim() == 4 else depth
     print(f"depth shape {tuple(depth.shape)}  finite {torch.isfinite(d).float().mean():.3f}  "
-          f"min {d[torch.isfinite(d)].min():.3f}  max {d[torch.isfinite(d)].max():.3f}")
+          f"min {d[torch.isfinite(d)].min():.3f}  max {d[torch.isfinite(d)].max():.3f}", flush=True)
     cam_pos, cam_quat = e._camera_pose()
     drone_w = pos + e.scene.env_origins
-    print(f"sensor pose  env 0: offset {(data.pos_w - drone_w)[0].tolist()}  quat_w_ros {data.quat_w_ros[0].tolist()}")
+    print(f"sensor pose  env 0: offset {(data.pos_w - drone_w)[0].tolist()}  quat_w_ros {data.quat_w_ros[0].tolist()}", flush=True)
     print(f"robot-based  env 0: offset {(cam_pos - drone_w)[0].tolist()}  quat_w_ros {cam_quat[0].tolist()}"
-          f"  drone yaw {float(yaw[0]):.3f}")
+          f"  drone yaw {float(yaw[0]):.3f}", flush=True)
     common = (e._rays, cam_pos, cam_quat, drone_w, yaw, SENSOR_HALF_FOV, CAMERA_BINS, MAX_SENSE_RANGE,
               e.cfg.height_band, e.cfg.ground_z, cfg.sensor_min_range)
     raw = depth_to_bins(depth, *common, far_clip=e.cfg.camera_far_clip, self_radius=0.0)
     filt = depth_to_bins(depth, *common, far_clip=e.cfg.camera_far_clip, self_radius=e.cfg.camera_self_radius)
     geo = e.last_geometry_readings
     for i in range(min(6, env.num_envs)):
-        print(f"env {i}: geometry {geo[i]}\n        camera   {raw[i]}\n        filtered {filt[i]}")
+        print(f"env {i}: geometry {geo[i]}\n        camera   {raw[i]}\n        filtered {filt[i]}", flush=True)
     for name, r in (("no filter", raw), ("filtered", filt)):
         diff = (r - geo).abs()
         print(f"{name:>9}: |diff| median {diff.median():.3f} p90 {diff.flatten().quantile(0.9):.3f}  "
               f"camera at min_range {(r <= cfg.sensor_min_range + 1e-4).float().mean():.2f} "
               f"vs geometry {(geo <= cfg.sensor_min_range + 1e-4).float().mean():.2f}  "
               f"camera at max {(r >= MAX_SENSE_RANGE - 1e-4).float().mean():.2f} "
-              f"vs geometry {(geo >= MAX_SENSE_RANGE - 1e-4).float().mean():.2f}")
+              f"vs geometry {(geo >= MAX_SENSE_RANGE - 1e-4).float().mean():.2f}", flush=True)
     try:
         import numpy as np
         from PIL import Image
@@ -74,9 +74,9 @@ try:
         img[~torch.isfinite(img)] = MAX_SENSE_RANGE
         img = (255 * (1 - img.clamp(0, MAX_SENSE_RANGE) / MAX_SENSE_RANGE)).byte().numpy()
         Image.fromarray(np.kron(img, np.ones((6, 6), dtype=np.uint8))).save("camera_env0.png")
-        print("env 0 depth image saved to camera_env0.png (brighter = nearer)")
+        print("env 0 depth image saved to camera_env0.png (brighter = nearer)", flush=True)
     except Exception as ex:  # noqa: BLE001
-        print(f"image not saved: {ex}")
+        print(f"image not saved: {ex}", flush=True)
 finally:
     env.close()
     app.close()
