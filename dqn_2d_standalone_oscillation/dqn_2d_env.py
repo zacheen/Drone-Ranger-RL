@@ -38,8 +38,19 @@ redrawn until it lies MIN_START_TARGET_DIST from the start, then circles of
 radius OBSTACLE_RADIUS are rejection-sampled in the same box, clear of the start
 and the target, with obstacle 0 forced onto the start-target segment so it has
 to be avoided. Touching an obstacle ends the episode as a crash. With
-obstacle_speed_max > 0 every other active obstacle moves at a constant velocity
-drawn per episode (DQNConfig), and the state does not show that velocity.
+obstacle_speed_max > 0 every active obstacle from static_obstacles on moves at a
+constant velocity drawn per episode (DQNConfig), and the state does not show
+that velocity.
+
+obstacle_layout="arena" flies inside a walled rectangle arena_width wide and
+ARENA_LENGTH long, with ground_truth readings only. The four walls are boxes
+that the readings see and that end the episode on contact like any obstacle. At reset
+the start, the obstacles and the target lie in separate layers along its
+length (the ARENA_* constants). A moving obstacle whose body has gone
+completely behind a wall is replaced by a new moving one sliding in from
+behind a wall, so the obstacles stay inside all episode. A wall is always
+nearer than anything behind it along the same ray, so no reading ever shows an
+obstacle appear or vanish.
 
 Interface intentionally mirrors gymnasium's reset()/step() so train_dqn.py
 needs minimal changes to switch environments.
@@ -76,6 +87,22 @@ PLACEMENT_ATTEMPTS = 30  # a slot still invalid after this many draws stays park
 # With obstacles, the target is redrawn until it lies this far from the start. Below about 2.77 m no
 # spot on the middle half of the segment clears both keepouts, so obstacle 0 could not block the path.
 MIN_START_TARGET_DIST = 3.0
+OBSTACLE_LAYOUTS = ("box", "arena")
+# The arena is centred on the origin with its length along y. From the bottom wall up it holds ARENA_BUFFER,
+# the start's layer ARENA_SPAWN_DEPTH deep, ARENA_GAP, the obstacles' band ARENA_BAND_DEPTH deep, ARENA_GAP,
+# the target's layer and ARENA_BUFFER. The layers apply at reset only.
+ARENA_BUFFER = 1.0
+ARENA_SPAWN_DEPTH = 1.0
+ARENA_GAP = 2.0
+ARENA_BAND_DEPTH = 4.0
+ARENA_LENGTH = 2 * (ARENA_BUFFER + ARENA_SPAWN_DEPTH + ARENA_GAP) + ARENA_BAND_DEPTH
+ARENA_START_Y = (-ARENA_LENGTH / 2 + ARENA_BUFFER, -ARENA_LENGTH / 2 + ARENA_BUFFER + ARENA_SPAWN_DEPTH)
+ARENA_BAND_Y = (-ARENA_BAND_DEPTH / 2, ARENA_BAND_DEPTH / 2)
+ARENA_TARGET_Y = (-ARENA_START_Y[1], -ARENA_START_Y[0])
+ARENA_SIDE_MARGIN = 1.0  # the start and the target keep this far from the side walls
+ARENA_WALL_THICKNESS = 0.2
+# Equal to how far the band lies from the start's layer.
+REPLACEMENT_DRONE_KEEPOUT = ARENA_GAP
 SENSOR_HALF_FOV = math.atan(TAN_HALF_FOV)  # half of the cameras' 73 deg HFOV
 CAMERA_BINS = 5
 # Front-right then front-left, so the bins run right to left across both cameras. An offset of exactly
@@ -108,6 +135,15 @@ def encode_action(vx_cmd, yaw_rate_cmd, forward_speed):
     return torch.cat([torch.stack([turn == 0, turn > 0, turn < 0], dim=-1).float(),
                       torch.nn.functional.one_hot(speed, len(SPEED_FRACTIONS)).float()], dim=-1)
 
+
+def arena_walls(width, device):
+    """Centres and half extents, each (4, 2), of the arena's left, right, bottom and top walls. Every wall runs
+    a wall thickness past both ends, so the corners overlap and no ray slips between two walls."""
+    t, hx, hy = ARENA_WALL_THICKNESS, width / 2, ARENA_LENGTH / 2
+    xy = torch.tensor([[-hx - t / 2, 0.0], [hx + t / 2, 0.0], [0.0, -hy - t / 2], [0.0, hy + t / 2]], device=device)
+    half = torch.tensor([[t / 2, hy + t], [t / 2, hy + t], [hx + t, t / 2], [hx + t, t / 2]], device=device)
+    return xy, half
+
 # Episode outcomes, highest priority first, for a step that meets several conditions.
 OUTCOMES = ("reached", "contact_crash", "out_of_bounds", "timed_out")
 
@@ -131,6 +167,22 @@ class DroneNav2DEnv:
             raise ValueError("proximity_clearance sensor needs distance readings, which coords mode does not give")
         if cfg.obstacle_speed_max < 0:
             raise ValueError(f"obstacle_speed_max must be >= 0, got {cfg.obstacle_speed_max}")
+        if not 0 <= cfg.obstacle_speed_min <= cfg.obstacle_speed_max:
+            raise ValueError(f"obstacle_speed_min must be in [0, obstacle_speed_max], got {cfg.obstacle_speed_min}")
+        if not 1 <= cfg.static_obstacles <= MAX_OBSTACLES:
+            raise ValueError(f"static_obstacles must be in [1, {MAX_OBSTACLES}], got {cfg.static_obstacles}")
+        if cfg.obstacle_layout not in OBSTACLE_LAYOUTS:
+            raise ValueError(f"obstacle_layout must be one of {OBSTACLE_LAYOUTS}, got {cfg.obstacle_layout!r}")
+        if cfg.obstacle_layout == "arena":
+            # coords mode neither sees walls nor lets them hide anything, and in camera mode a camera within
+            # NEAR_CLIP of a wall sees through it.
+            if distance_mode != "ground_truth":
+                raise ValueError(f"the arena layout needs distance_mode ground_truth, got {distance_mode!r}")
+            if cfg.arena_width <= 2 * ARENA_SIDE_MARGIN:
+                raise ValueError(f"arena_width must exceed {2 * ARENA_SIDE_MARGIN}, got {cfg.arena_width}")
+            # Contact is tested at step ends, so a longer step could jump a wall and both contact margins.
+            if cfg.max_xy_vel * DT >= ARENA_WALL_THICKNESS + 2 * DRONE_RADIUS:
+                raise ValueError(f"max_xy_vel {cfg.max_xy_vel} could carry the drone through a wall in one step")
         self.num_envs = num_envs
         self.cfg = cfg
         self.device = device
@@ -192,23 +244,34 @@ class DroneNav2DEnv:
         self.obstacle_xy = self._parked_xy.expand(num_envs, -1, -1).clone()  # (N, MAX_OBSTACLES, 2)
         # False for obstacles parked this episode, beyond num_obstacles or unplaceable.
         self.obstacle_active = torch.zeros(num_envs, MAX_OBSTACLES, dtype=torch.bool, device=device)
-        # World-frame m/s, zero for obstacle 0 and for parked slots.
+        # World-frame m/s, zero for static obstacles and for parked slots.
         self.obstacle_vel = torch.zeros(num_envs, MAX_OBSTACLES, 2, device=device)
+        self.obstacle_moving = torch.zeros(num_envs, MAX_OBSTACLES, dtype=torch.bool, device=device)
         self._motion_gen = torch.Generator()
         self._motion_gen.manual_seed(cfg.obstacle_motion_seed)
+        self.arena = cfg.obstacle_layout == "arena"
+        if self.arena:
+            self._wall_xy, self._wall_half = arena_walls(cfg.arena_width, device)
+        else:
+            self._wall_xy = self._wall_half = torch.zeros(0, 2, device=device)
+        # False only when nothing can be seen or hit, which lets Stage 0 skip the geometry.
+        self._has_geometry = num_obstacles > 0 or len(self._wall_half) > 0
 
     def _sample_positions(self, env_ids):
         n = len(env_ids)
-        # Matches the real environment exactly: the drone starts near the
-        # origin with only a small perturbation (uniform +/-1.0m), while
-        # the TARGET is sampled across the full +/-5m box. Getting this
-        # wrong (e.g. randomizing both drone and target across the same
-        # +/-5m range) would give a different start-to-target distance
-        # distribution than Isaac Lab's, making any comparison between the
-        # two environments' q_sweep/margin results invalid.
-        self.pos[env_ids] = torch.zeros(n, 2, device=self.device).uniform_(-1.0, 1.0)
-        # Obstacles are drawn last, so a seeded Stage 0 run reproduces older runs.
-        self.target[env_ids] = (torch.rand(n, 2, device=self.device) * 2 - 1) * TARGET_POS_RANGE
+        if self.arena:
+            self._sample_arena_endpoints(env_ids)
+        else:
+            # Matches the real environment exactly: the drone starts near the
+            # origin with only a small perturbation (uniform +/-1.0m), while
+            # the TARGET is sampled across the full +/-5m box. Getting this
+            # wrong (e.g. randomizing both drone and target across the same
+            # +/-5m range) would give a different start-to-target distance
+            # distribution than Isaac Lab's, making any comparison between the
+            # two environments' q_sweep/margin results invalid.
+            self.pos[env_ids] = torch.zeros(n, 2, device=self.device).uniform_(-1.0, 1.0)
+            # Obstacles are drawn last, so a seeded Stage 0 run reproduces older runs.
+            self.target[env_ids] = (torch.rand(n, 2, device=self.device) * 2 - 1) * TARGET_POS_RANGE
         self.yaw[env_ids] = torch.rand(n, device=self.device) * 2 * math.pi - math.pi
         self.step_count[env_ids] = 0
         self.prev_action[env_ids] = 0.0
@@ -219,20 +282,58 @@ class DroneNav2DEnv:
         self.pose_similarity[env_ids] = 0.0
         self.pose_delta[env_ids] = 0.0
         if self.num_obstacles > 0:
-            near = (self.target[env_ids] - self.pos[env_ids]).norm(dim=-1) < MIN_START_TARGET_DIST
-            while near.any():
-                ids = env_ids[near]
-                self.target[ids] = (torch.rand(len(ids), 2, device=self.device) * 2 - 1) * TARGET_POS_RANGE
-                near[near.clone()] = (self.target[ids] - self.pos[ids]).norm(dim=-1) < MIN_START_TARGET_DIST
+            # The arena's layers keep the target at least 2 * ARENA_GAP + ARENA_BAND_DEPTH from the start.
+            if not self.arena:
+                near = (self.target[env_ids] - self.pos[env_ids]).norm(dim=-1) < MIN_START_TARGET_DIST
+                while near.any():
+                    ids = env_ids[near]
+                    self.target[ids] = (torch.rand(len(ids), 2, device=self.device) * 2 - 1) * TARGET_POS_RANGE
+                    near[near.clone()] = (self.target[ids] - self.pos[ids]).norm(dim=-1) < MIN_START_TARGET_DIST
             self._sample_obstacles(env_ids)
 
+    def _sample_arena_endpoints(self, env_ids):
+        """Start and target uniform over their layers, ARENA_SIDE_MARGIN clear of the side walls."""
+        n, half_x = len(env_ids), self.cfg.arena_width / 2 - ARENA_SIDE_MARGIN
+        for points, (lo, hi) in ((self.pos, ARENA_START_Y), (self.target, ARENA_TARGET_Y)):
+            u = torch.rand(n, 2, device=self.device)
+            points[env_ids] = torch.stack([(u[:, 0] * 2 - 1) * half_x, lo + u[:, 1] * (hi - lo)], dim=-1)
+
     def _sample_obstacles(self, env_ids):
+        place = self._place_arena_obstacles if self.arena else self._place_box_obstacles
+        active = place(env_ids)
+        self.obstacle_active[env_ids] = active
+        self._draw_obstacle_motion(env_ids, active)
+
+    def _place_arena_obstacles(self, env_ids):
+        """Centres uniform over the band's full width, so they may overlap each other and the side walls, with
+        obstacle 0 on the stretch of the start-target segment inside the band, within OBSTACLE_RADIUS of it
+        sideways. Every slot is placed. Returns the (n, MAX_OBSTACLES) active mask."""
+        n, k, dev = len(env_ids), self.num_obstacles, self.device
+        start, tgt = self.pos[env_ids], self.target[env_ids]
+        u = torch.rand(n, k, 2, device=dev)
+        lo, hi = ARENA_BAND_Y
+        xy = torch.stack([(u[..., 0] * 2 - 1) * self.cfg.arena_width / 2, lo + u[..., 1] * (hi - lo)], dim=-1)
+        seg = tgt - start
+        perp = torch.stack([-seg[:, 1], seg[:, 0]], dim=-1) / seg.norm(dim=-1, keepdim=True)
+        # The start lies below the band and the target above it, so seg[:, 1] > 0.
+        f_lo, f_hi = (lo - start[:, 1]) / seg[:, 1], (hi - start[:, 1]) / seg[:, 1]
+        along = f_lo + torch.rand(n, device=dev) * (f_hi - f_lo)
+        lateral = (torch.rand(n, device=dev) * 2 - 1) * OBSTACLE_RADIUS
+        xy[:, 0] = start + seg * along[:, None] + perp * lateral[:, None]
+        self.obstacle_xy[env_ids] = self._parked_xy
+        self.obstacle_xy[env_ids, :k] = xy
+        active = torch.zeros(n, MAX_OBSTACLES, dtype=torch.bool, device=dev)
+        active[:, :k] = True
+        return active
+
+    def _place_box_obstacles(self, env_ids):
         """Rejection-sample the active obstacle centers as commit 1643e0e does.
         A center must lie START_KEEPOUT from the start and TARGET_KEEPOUT from the
         target. Obstacle 0 is drawn on the middle half of the start-target segment,
         within OBSTACLE_RADIUS of it sideways, and only where it clears both keepouts,
         so with MIN_START_TARGET_DIST it is always placed. Another slot that fails every
-        attempt stays parked, so an episode can have fewer than num_obstacles obstacles."""
+        attempt stays parked, so an episode can have fewer than num_obstacles obstacles.
+        Returns the (n, MAX_OBSTACLES) active mask."""
         n, k, dev = len(env_ids), self.num_obstacles, self.device
         start, tgt = self.pos[env_ids], self.target[env_ids]
         seg = tgt - start
@@ -260,13 +361,23 @@ class DroneNav2DEnv:
         self.obstacle_xy[env_ids, :k] = out
         active = torch.zeros(n, MAX_OBSTACLES, dtype=torch.bool, device=dev)
         active[:, :k] = ~todo
-        self.obstacle_active[env_ids] = active
+        return active
+
+    def _draw_obstacle_motion(self, env_ids, active):
+        n, k, dev = len(env_ids), self.num_obstacles, self.device
         self.obstacle_vel[env_ids] = 0.0
+        self.obstacle_moving[env_ids] = False
         if self.obstacles_move and k > 1:
-            speed = torch.rand(n, k - 1, generator=self._motion_gen) * self.cfg.obstacle_speed_max
+            lo, hi = self.cfg.obstacle_speed_min, self.cfg.obstacle_speed_max
+            speed = lo + torch.rand(n, k - 1, generator=self._motion_gen) * (hi - lo)
             heading = torch.rand(n, k - 1, generator=self._motion_gen) * (2 * math.pi)
             vel = torch.stack([speed * torch.cos(heading), speed * torch.sin(heading)], dim=-1).to(dev)
-            self.obstacle_vel[env_ids, 1:k] = vel * active[:, 1:k, None]
+            # Every slot draws, static ones included, so a moving slot gets the same velocity whatever
+            # static_obstacles is.
+            moving = active[:, 1:k].clone()
+            moving[:, :self.cfg.static_obstacles - 1] = False
+            self.obstacle_vel[env_ids, 1:k] = vel * moving[..., None]
+            self.obstacle_moving[env_ids, 1:k] = moving
 
     @property
     def obstacles_move(self):
@@ -275,6 +386,78 @@ class DroneNav2DEnv:
     def _move_obstacles(self, dt):
         if self.obstacles_move:
             self.obstacle_xy += self.obstacle_vel * dt
+
+    def _replace_departed_obstacles(self):
+        """Replace every moving obstacle whose body is completely behind an arena wall by a new moving one whose
+        centre lies OBSTACLE_RADIUS behind a uniformly random point of the walls' inner face, so it slides out
+        of the wall. It starts REPLACEMENT_DRONE_KEEPOUT from the drone and TARGET_KEEPOUT from the target, and
+        a slot with no such spot within PLACEMENT_ATTEMPTS draws stays behind the wall until the next step.
+        The test is strict, so a replacement, which sits exactly on it and moves inward, never departs at once."""
+        if not (self.arena and self.obstacles_move):
+            return
+        reach_x = self.cfg.arena_width / 2 + OBSTACLE_RADIUS
+        reach_y = ARENA_LENGTH / 2 + OBSTACLE_RADIUS
+        xy = self.obstacle_xy
+        gone = self.obstacle_moving & ((xy[..., 0].abs() > reach_x) | (xy[..., 1].abs() > reach_y))
+        if not gone.any():
+            return
+        env_idx, slot = gone.nonzero(as_tuple=True)
+        todo = torch.ones(len(env_idx), dtype=torch.bool, device=self.device)
+        for _ in range(PLACEMENT_ATTEMPTS):
+            cand, vel = self._wall_entries(len(env_idx))
+            ok = (todo & ((cand - self.pos[env_idx]).norm(dim=-1) >= REPLACEMENT_DRONE_KEEPOUT)
+                  & ((cand - self.target[env_idx]).norm(dim=-1) >= TARGET_KEEPOUT))
+            self.obstacle_xy[env_idx[ok], slot[ok]] = cand[ok]
+            self.obstacle_vel[env_idx[ok], slot[ok]] = vel[ok]
+            todo &= ~ok
+            if not todo.any():
+                break
+
+    def _wall_entries(self, m):
+        """m candidate (centres, velocities), each (m, 2), entering from behind a uniformly random point of the
+        arena's inner face, drawn from _motion_gen. The heading is cosine-weighted about the inward normal, as
+        for obstacles crossing that face from every direction at random, and the speed is uniform in
+        [obstacle_speed_min, obstacle_speed_max]."""
+        g, r = self._motion_gen, OBSTACLE_RADIUS
+        width, length = self.cfg.arena_width, ARENA_LENGTH
+        hx, hy = width / 2, length / 2
+        # Arc length along the inner face, bottom, right, top, then left.
+        s = torch.rand(m, generator=g) * 2 * (width + length)
+        bottom = s < width
+        right = (s >= width) & (s < width + length)
+        top = (s >= width + length) & (s < 2 * width + length)
+        left = s >= 2 * width + length
+        x = torch.where(bottom, s - hx, torch.where(top, s - width - length - hx,
+                        torch.where(right, torch.full_like(s, hx + r), torch.full_like(s, -hx - r))))
+        y = torch.where(right, s - width - hy, torch.where(left, s - 2 * width - length - hy,
+                        torch.where(bottom, torch.full_like(s, -hy - r), torch.full_like(s, hy + r))))
+        inward = torch.stack([left.float() - right.float(), bottom.float() - top.float()], dim=-1)
+        # The arcsine of a uniform draw on [-1, 1] has density proportional to the cosine.
+        off = torch.asin(torch.rand(m, generator=g) * 2 - 1)
+        lo, hi = self.cfg.obstacle_speed_min, self.cfg.obstacle_speed_max
+        speed = lo + torch.rand(m, generator=g) * (hi - lo)
+        c, sn = torch.cos(off), torch.sin(off)
+        heading = torch.stack([inward[:, 0] * c - inward[:, 1] * sn, inward[:, 0] * sn + inward[:, 1] * c], dim=-1)
+        return torch.stack([x, y], dim=-1).to(self.device), (heading * speed[:, None]).to(self.device)
+
+    def _geometry(self):
+        """(circle_xy, circle_r, box_xy, box_half) as obstacle_geometry.py takes them, the arena's walls
+        appended to the boxes."""
+        box_xy, box_half = self.obstacle_xy[:, NUM_CYLINDERS:], self._box_half
+        if len(self._wall_half):
+            box_xy = torch.cat([box_xy, self._wall_xy.expand(self.num_envs, -1, -1)], dim=1)
+            box_half = torch.cat([box_half, self._wall_half])
+        return self.obstacle_xy[:, :NUM_CYLINDERS], self._circle_r, box_xy, box_half
+
+    def _surface_dist(self):
+        """(N,) distance from the drone's centre to the nearest obstacle or wall surface."""
+        if not self._has_geometry:
+            return torch.full((self.num_envs,), math.inf, device=self.device)
+        return obstacle_surface_distance(self.pos, *self._geometry())
+
+    def _out_of_bounds(self, dist):
+        # The arena's walls bound the flight, so only the box layout needs a distance limit.
+        return (dist > OUT_OF_BOUNDS_DIST) & (not self.arena)
 
     def reset(self):
         env_ids = torch.arange(self.num_envs, device=self.device)
@@ -319,8 +502,7 @@ class DroneNav2DEnv:
         dx = rel[:, 0] * cos_yaw + rel[:, 1] * sin_yaw
         dy = -rel[:, 0] * sin_yaw + rel[:, 1] * cos_yaw
 
-        obstacles = (self.obstacle_xy[:, :NUM_CYLINDERS], self._circle_r,
-                     self.obstacle_xy[:, NUM_CYLINDERS:], self._box_half)
+        obstacles = self._geometry()
         if readings is not None:
             d = readings
         elif self.distance_mode == "coords":
@@ -328,8 +510,8 @@ class DroneNav2DEnv:
                 d = torch.zeros(self.num_envs, 3 * self.k_nearest, device=self.device)
             else:
                 d = self._nearest_obstacle_points(obstacles)
-        elif self.num_obstacles == 0:
-            # Every obstacle is parked, so either mode would return this, without
+        elif not self._has_geometry:
+            # Every obstacle is parked and there are no walls, so either mode would return this, without
             # its cost on every Stage 0 step.
             d = torch.full((self.num_envs, self.num_readings), MAX_SENSE_RANGE, device=self.device)
         elif self.distance_mode == "ground_truth":
@@ -384,6 +566,7 @@ class DroneNav2DEnv:
         vy_world = vx_cmd * torch.sin(self.yaw)
         self.pos = self.pos + torch.stack([vx_world, vy_world], dim=-1) * DT
         self._move_obstacles(DT)
+        self._replace_departed_obstacles()
 
         self.step_count += 1
         self._update_pose_similarity()
@@ -391,21 +574,17 @@ class DroneNav2DEnv:
 
         obs_dict, dist = self._get_obs()
         reached = dist < REACHED_THRESHOLD
-        out_of_bounds = dist > OUT_OF_BOUNDS_DIST
+        out_of_bounds = self._out_of_bounds(dist)
         timed_out = self.step_count >= self.max_steps
         # The only crash is obstacle contact (no ground, no attitude to lose), so
         # Stage 0 cannot crash. Contact is tested after the move, which cannot
         # tunnel through an obstacle because a step is at most max_xy_vel * DT
         # (0.25 m by default) plus the obstacle's own obstacle_speed_max * DT,
         # thinner than any obstacle's 1 m diameter while obstacle_speed_max < 7.5.
-        if self.num_obstacles == 0:
-            surface_dist = torch.full_like(dist, math.inf)
-        else:
-            surface_dist = obstacle_surface_distance(
-                self.pos,
-                self.obstacle_xy[:, :NUM_CYLINDERS], self._circle_r,
-                self.obstacle_xy[:, NUM_CYLINDERS:], self._box_half,
-            )
+        # A wall is thinner, but a pass through it would have to cross
+        # ARENA_WALL_THICKNESS + 2 * DRONE_RADIUS in one step, which
+        # the constructor rules out.
+        surface_dist = self._surface_dist()
         crashed = surface_dist < DRONE_RADIUS
 
         terminated = reached | crashed
@@ -647,12 +826,6 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
         c, s = torch.cos(self.yaw), torch.sin(self.yaw)
         return torch.stack([self.vel[:, 0] * c + self.vel[:, 1] * s, -self.vel[:, 0] * s + self.vel[:, 1] * c], dim=-1)
 
-    def _surface_dist(self):
-        if self.num_obstacles == 0:
-            return torch.full((self.num_envs,), math.inf, device=self.device)
-        return obstacle_surface_distance(self.pos, self.obstacle_xy[:, :NUM_CYLINDERS], self._circle_r,
-                                         self.obstacle_xy[:, NUM_CYLINDERS:], self._box_half)
-
     def step(self, actions_continuous: torch.Tensor):
         vx_cmd = ((torch.tanh(actions_continuous[:, 0]) + 1.0) / 2.0) * self.cfg.max_xy_vel
         yaw_rate_cmd = torch.tanh(actions_continuous[:, 2]) * self.cfg.max_yaw_rate
@@ -683,6 +856,7 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
             new_contact = live & (self._surface_dist() < DRONE_RADIUS)
             hit_speed = torch.where(new_contact, self.vel.norm(dim=-1), hit_speed)
             contact |= new_contact
+        self._replace_departed_obstacles()
 
         # ---- as in DroneNav2DEnv.step() ----
         self.step_count += 1
@@ -691,7 +865,7 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
 
         obs_dict, dist = self._get_obs()
         reached = dist < REACHED_THRESHOLD
-        out_of_bounds = dist > OUT_OF_BOUNDS_DIST
+        out_of_bounds = self._out_of_bounds(dist)
         timed_out = self.step_count >= self.max_steps
         surface_dist = self._surface_dist()
         crashed = contact | (surface_dist < DRONE_RADIUS)
