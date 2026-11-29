@@ -52,6 +52,7 @@ def evaluate(q_net, args, cfg, device):
     torch.manual_seed(args.seed)  # same layouts as eval_2d.py with the same --seed
     obs_dict, _ = env.reset()
     state = obs_dict["dqn_state"]
+    policy = q_net.actor()
     n = args.num_episodes
     init_dist = torch.norm(env.target - env.pos, dim=-1)
     outcome = [None] * n
@@ -61,7 +62,7 @@ def evaluate(q_net, args, cfg, device):
     impact_speed = torch.zeros(n)
     for t in range(env.max_steps):
         with torch.no_grad():
-            action_idx = q_net(state).argmax(dim=-1)
+            action_idx = policy(state).argmax(dim=-1)
         obs_dict, _, terminated, truncated, _ = env.step(discrete_action_to_continuous(action_idx, device, cfg))
         state = obs_dict["dqn_state"]
         if args.num_obstacles > 0:

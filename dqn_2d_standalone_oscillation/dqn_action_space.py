@@ -145,10 +145,74 @@ class AttentionMemory(nn.Module):
         return summary.squeeze(1)
 
 
+class RecurrentInput(NamedTuple):
+    """A sampled state for a QNetwork with a GRU. The GRU starts from h0, stored while acting, and absorbs the
+    (B, L, token_dim) tokens oldest first. A row with fewer than L tokens has its padding first, flagged 0, so
+    the last grad_steps columns are every row's newest tokens."""
+    state: torch.Tensor
+    h0: torch.Tensor
+    tokens: torch.Tensor
+    grad_steps: int
+
+    def to(self, device):
+        return RecurrentInput(self.state.to(device), self.h0.to(device), self.tokens.to(device), self.grad_steps)
+
+
+class PlainActor:
+    """Scores one decision of every env per call for a QNetwork without a GRU, which carries nothing between calls."""
+
+    def __init__(self, net):
+        self.net = net
+
+    def __call__(self, state):
+        return self.net(state)
+
+    def record(self, buffer, tokens):
+        """File one step's memory tokens in buffer and return the step its push() reads."""
+        return buffer.record_tokens(tokens)
+
+
+class RecurrentActor:
+    """Scores one decision of every env per call for a QNetwork with a GRU, carrying each env's GRU state.
+
+    A state's newest memory token is the step just taken, which advances the GRU state, and an empty memory
+    marks an episode's first decision, which starts from zeros. So it must be called once per env step, with
+    every env, from the first decision of every episode."""
+
+    def __init__(self, net):
+        self.net = net
+        self.hidden = None  # (N, gru_hidden) GRU state each env's latest decision was scored with
+        self.position = None  # (N,) earlier steps of that env's episode
+
+    @torch.no_grad()
+    def __call__(self, state):
+        layout = self.net.memory_layout
+        tokens = state[:, layout.current_dim:].reshape(len(state), layout.memory_steps, layout.token_dim)
+        first = MemoryLayout.real_count(tokens) == 0
+        if self.hidden is None:
+            if not first.all():
+                raise RuntimeError("a RecurrentActor must see every env from the first decision of its episode")
+            self.hidden = state.new_zeros(len(state), self.net.gru.hidden_size)
+            self.position = torch.zeros(len(state), dtype=torch.long, device=state.device)
+        else:
+            if len(state) != len(self.hidden):
+                raise RuntimeError(f"a RecurrentActor built for {len(self.hidden)} envs got {len(state)}")
+            advanced = self.net.gru(tokens[:, 0, :-1], self.hidden)
+            self.hidden = torch.where(first.unsqueeze(1), torch.zeros_like(advanced), advanced)
+            self.position = torch.where(first, torch.zeros_like(self.position), self.position + 1)
+        return self.net.q_values(state, self.hidden)
+
+    def record(self, buffer, tokens):
+        """File one step's memory tokens in buffer with the GRU states and positions the envs acted with at it, and
+        return the step its push() reads."""
+        return buffer.record_tokens(tokens, self.hidden, self.position)
+
+
 class QNetwork(nn.Module):
-    def __init__(self, state_dim=None, action_dim=None, hidden_dim=None, memory=None):
+    def __init__(self, state_dim=None, action_dim=None, hidden_dim=None, memory=None, gru_hidden=0):
         """memory, a MemoryLayout from the env's network_kwargs(), splits the state into
-        its current part and memory tokens read by an AttentionMemory. None gives the plain network."""
+        its current part and memory tokens read by an AttentionMemory. None gives the plain network.
+        gru_hidden above 0 adds a GRU state over every memory token of the episode, see RecurrentActor."""
         super().__init__()
         cfg = DQNConfig()
         state_dim = state_dim if state_dim is not None else cfg.state_dim
@@ -157,12 +221,18 @@ class QNetwork(nn.Module):
         if action_dim != NUM_SPEEDS * NUM_TURNS:
             raise ValueError(f"the two-head network outputs {NUM_SPEEDS * NUM_TURNS} actions, got action_dim={action_dim}")
         self.memory_layout = memory
+        self.gru = None
         if memory is not None:
             current_dim, memory_steps, token_dim = MemoryLayout(*memory)
             if current_dim + memory_steps * token_dim != state_dim:
                 raise ValueError(f"memory layout {memory} does not add up to state_dim {state_dim}")
             self.attention = AttentionMemory(current_dim, memory_steps, token_dim)
             state_dim = current_dim + MEMORY_EMBED
+            if gru_hidden:
+                self.gru = nn.GRUCell(token_dim - 1, gru_hidden)  # the last input of a token is its real-step flag
+                state_dim += gru_hidden
+        elif gru_hidden:
+            raise ValueError("the GRU reads the memory tokens, so gru_hidden needs a memory layout")
         self.fc1 = nn.Linear(state_dim, hidden_dim)
         self.fc2 = nn.Linear(hidden_dim, hidden_dim)
         # LayerNorm before each ReLU, as in Gallici et al., Simplifying Deep Temporal Difference Learning (ICLR 2025).
@@ -173,13 +243,45 @@ class QNetwork(nn.Module):
         self.turn_head = nn.Linear(hidden_dim, NUM_TURNS)
 
     def forward(self, x):
+        """Q values of a state tensor, or of a RecurrentInput for a network with a GRU."""
+        if self.gru is None:
+            return self.q_values(x)
+        if not isinstance(x, RecurrentInput):
+            raise TypeError("a QNetwork with a GRU scores a RecurrentInput, or acts one step at a time through actor()")
+        return self.q_values(x.state, self.absorb(x.h0, x.tokens, x.grad_steps))
+
+    def actor(self):
+        """What scores one decision of every env per call and files each step in the replay."""
+        return PlainActor(self) if self.gru is None else RecurrentActor(self)
+
+    def absorb(self, h, tokens, grad_steps):
+        """GRU state after absorbing (B, L, token_dim) tokens, oldest first, from h. A token flagged 0 leaves a
+        row's state as it was. Gradient flows through the last grad_steps tokens only."""
+        real = tokens[..., -1] > 0.5
+        steps = tokens.shape[1]
+        # Padding comes first in every row, so the leading columns no row has a token in are skipped.
+        held = real.any(dim=0)
+        first = int(held.float().argmax()) if held.any() else steps
+        grad = torch.is_grad_enabled()
+        for i in range(first, steps):
+            with torch.set_grad_enabled(grad and i >= steps - grad_steps):
+                h = torch.where(real[:, i:i + 1], self.gru(tokens[:, i, :-1], h), h)
+        return h
+
+    def q_values(self, x, h=None):
+        """Q values of (..., state_dim) states, given their (..., gru_hidden) GRU states h when there is a GRU."""
         if self.memory_layout is not None:
             current_dim, memory_steps, token_dim = self.memory_layout
             lead = x.shape[:-1]
             x = x.reshape(-1, x.shape[-1])
             current = x[:, :current_dim]
             tokens = x[:, current_dim:].reshape(-1, memory_steps, token_dim)
-            x = torch.cat([current, self.attention(current, tokens)], dim=-1).reshape(*lead, -1)
+            parts = [current, self.attention(current, tokens)]
+            if self.gru is not None:
+                if h is None:
+                    raise ValueError("a QNetwork with a GRU needs the GRU state h of every state")
+                parts.append(h.reshape(-1, h.shape[-1]))
+            x = torch.cat(parts, dim=-1).reshape(*lead, -1)
         x = F.relu(self.ln1(self.fc1(x)))
         x = F.relu(self.ln2(self.fc2(x)))
         # Q(s, speed, turn) = Q_speed + Q_turn, flattened to the action index order above.

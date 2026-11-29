@@ -3,11 +3,14 @@ Experience replay for train_dqn.py.
 
 ReplayBuffer stores every state whole. HistoryReplayBuffer stores only the current part of each state
 and rebuilds its memory tokens from a TokenHistory on sampling, because with attention_memory 120 a whole
-state holds 1840 inputs and 500k transitions of s and s_next would need about 7.4 GB.
+state holds 1840 inputs and 500k transitions of s and s_next would need about 7.4 GB. RecurrentReplayBuffer
+also keeps the GRU state each env acted with, from which training rebuilds a sampled state's GRU state.
 """
 import random
 
 import torch
+
+from dqn_action_space import RecurrentInput
 
 
 class ReplayBuffer:
@@ -116,45 +119,69 @@ class TokenHistory:
     caller still needs, since steps that push nothing to the replay, such as envs stopped past
     replay_full_steps with replay_late_fraction 0, would otherwise wrap it over live transitions."""
 
-    def __init__(self, capacity_steps, num_envs, token_dim):
+    def __init__(self, capacity_steps, num_envs, token_dim, hidden_dim=0):
+        """hidden_dim above 0 also keeps, for every step, the GRU state each env acted with and how many earlier
+        steps its episode had."""
         self.capacity_steps = capacity_steps
         self.tokens = torch.zeros(capacity_steps, num_envs, token_dim)
         self.step_id = torch.full((capacity_steps,), -1, dtype=torch.long)  # which step each row holds
+        self.hidden = torch.zeros(capacity_steps, num_envs, hidden_dim) if hidden_dim else None
+        self.position = torch.zeros(capacity_steps, num_envs, dtype=torch.long) if hidden_dim else None
         self.next_step = 0
 
-    def write(self, tokens, keep_from=0):
-        """Store one step's (num_envs, token_dim) tokens, keeping every step from keep_from on, and return
-        that step's index."""
+    def write(self, tokens, keep_from=0, hidden=None, position=None):
+        """Store one step's (num_envs, token_dim) tokens, and with a GRU its (num_envs, hidden_dim) states and
+        (num_envs,) positions, keeping every step from keep_from on, and return that step's index."""
+        if (self.hidden is None) != (hidden is None) or (hidden is None) != (position is None):
+            raise ValueError("a TokenHistory takes GRU states and positions exactly when it was built with hidden_dim")
         step = self.next_step
         # An empty row holds -1, which a negative keep_from early in training would otherwise count as needed.
         while self.step_id[step % self.capacity_steps] >= max(keep_from, 0):
             self._grow()
         row = step % self.capacity_steps
         self.tokens[row] = tokens.cpu()
+        if hidden is not None:
+            self.hidden[row] = hidden.cpu()
+            self.position[row] = position.cpu()
         self.step_id[row] = step
         self.next_step += 1
         return step
 
     def _grow(self):
         held = self.step_id >= 0
-        steps, tokens = self.step_id[held], self.tokens[held]
+        steps = self.step_id[held]
         self.capacity_steps *= 2
-        self.tokens = torch.zeros(self.capacity_steps, *self.tokens.shape[1:])
+        rows = steps % self.capacity_steps
+        for name in ("tokens", "hidden", "position"):
+            old = getattr(self, name)
+            if old is not None:
+                new = old.new_zeros(self.capacity_steps, *old.shape[1:])
+                new[rows] = old[held]
+                setattr(self, name, new)
         self.step_id = torch.full((self.capacity_steps,), -1, dtype=torch.long)
-        self.tokens[steps % self.capacity_steps] = tokens
-        self.step_id[steps % self.capacity_steps] = steps
+        self.step_id[rows] = steps
+
+    def _rows(self, steps, wanted):
+        """Ring rows of steps, checking that every wanted one is still held."""
+        rows = steps % self.capacity_steps
+        # write() keeps every step a stored transition reads, so a missing one is a bug, not padding.
+        if (wanted & (self.step_id[rows] != steps)).any():
+            raise RuntimeError("a stored transition reads a step the token ring no longer holds")
+        return rows
 
     def gather(self, last_step, env_ids, count, memory_steps):
         """(B, memory_steps, token_dim) tokens of steps last_step, last_step - 1, ... of each env, the first
         `count` of them real and the rest zeros."""
         lag = torch.arange(memory_steps)
         steps = last_step.unsqueeze(1) - lag
-        rows = steps % self.capacity_steps
         wanted = (lag < count.unsqueeze(1)) & (steps >= 0)
-        # write() keeps every step a stored transition reads, so a missing one is a bug, not padding.
-        if (wanted & (self.step_id[rows] != steps)).any():
-            raise RuntimeError("a stored transition reads a step the token ring no longer holds")
+        rows = self._rows(steps, wanted)
         return self.tokens[rows, env_ids.unsqueeze(1)] * wanted.unsqueeze(-1)
+
+    def acted(self, step, env_ids):
+        """(GRU state (B, hidden_dim), position (B,)) each env acted with at its step."""
+        rows = self._rows(step, torch.ones_like(step, dtype=torch.bool))
+        return self.hidden[rows, env_ids], self.position[rows, env_ids]
 
 
 class HistoryReplayBuffer(ReplayBuffer):
@@ -173,13 +200,19 @@ class HistoryReplayBuffer(ReplayBuffer):
         self.max_span = max_span
         super().__init__(capacity, state_dim, alpha, eps, device)
 
-    def record_tokens(self, tokens):
-        """Write one step's tokens without dropping any the stored transitions still read, and return the step."""
+    @property
+    def lookback(self):
+        """Steps before a transition's first action that sampling it reads."""
+        return self.memory_steps
+
+    def record_tokens(self, tokens, hidden=None, position=None):
+        """Write one step's tokens, with a GRU also the states and positions the envs acted with at it, without
+        dropping any step the stored transitions still read, and return the step."""
         # n-step rows are pushed when their window closes, so a row written after the oldest one can start up to
         # max_span - 1 steps before it.
-        keep_from = (int(self.step[self._oldest_slot()]) - self.memory_steps - (self.max_span - 1)
+        keep_from = (int(self.step[self._oldest_slot()]) - self.lookback - (self.max_span - 1)
                      if self.size else 0)
-        return self.history.write(tokens, keep_from)
+        return self.history.write(tokens, keep_from, hidden, position)
 
     def _alloc_states(self, state_dim):
         self.s_current = torch.zeros(self.capacity, self.current_dim)
@@ -214,12 +247,57 @@ class HistoryReplayBuffer(ReplayBuffer):
                 torch.cat([self.s_next_current[slots], s_next_tokens.flatten(start_dim=1)], dim=1))
 
 
+class RecurrentReplayBuffer(HistoryReplayBuffer):
+    """HistoryReplayBuffer whose sampled s and s_next are RecurrentInputs for a QNetwork with a GRU.
+
+    A transition whose first action is at position p of its episode starts the GRU from the state the env
+    acted with burn_in steps earlier, or at the episode start when p < burn_in, where that state is zeros
+    and so exact. The stored state came from older weights, which the burn-in steps refresh. Every step's
+    states and positions go in through record_tokens()."""
+
+    def __init__(self, capacity, state_dim, history, layout, burn_in, grad_steps, alpha=0.0, eps=1e-3, device="cpu",
+                 max_span=1):
+        if history.hidden is None:
+            raise ValueError("a RecurrentReplayBuffer needs a TokenHistory built with hidden_dim")
+        if burn_in < 0 or grad_steps < 0:
+            raise ValueError(f"gru_burn_in and gru_grad_steps must be >= 0, got {burn_in} and {grad_steps}")
+        self.burn_in, self.grad_steps = burn_in, grad_steps
+        super().__init__(capacity, state_dim, history, layout, alpha, eps, device, max_span)
+
+    @staticmethod
+    def lookback_for(memory_steps, burn_in):
+        """lookback of a buffer with this window and burn-in. Static so make_replay_buffer can size the TokenHistory
+        before the buffer exists."""
+        return max(memory_steps, burn_in)
+
+    @property
+    def lookback(self):
+        return self.lookback_for(self.memory_steps, self.burn_in)
+
+    def _read_states(self, slots):
+        s, s_next = super()._read_states(slots)
+        step, span, env = self.step[slots], self.span[slots], self.env[slots]
+        position = self.history.acted(step, env)[1]
+        burn = position.clamp(max=self.burn_in)
+        h0 = self.history.acted(step - burn, env)[0]
+        # s absorbs the burn steps before its first action, s_next also the span steps from that action on.
+        s_tokens = self.history.gather(step - 1, env, burn, self.burn_in).flip(1)
+        s_next_tokens = self.history.gather(step + span - 1, env, burn + span, self.burn_in + self.max_span).flip(1)
+        # s_next only feeds the no-grad target, so none of its tokens carry gradient.
+        return RecurrentInput(s, h0, s_tokens, self.grad_steps), RecurrentInput(s_next, h0, s_next_tokens, 0)
+
+
 def make_replay_buffer(cfg, state_dim, memory, num_envs, device):
     """memory is the env's MemoryLayout, or None for a plain state."""
     if memory is None:
         return ReplayBuffer(cfg.replay_buffer_size, state_dim, cfg.per_alpha, cfg.per_eps, device)
+    lookback = (RecurrentReplayBuffer.lookback_for(memory.memory_steps, cfg.gru_burn_in) if cfg.gru_hidden
+                else memory.memory_steps)
     # Enough while every env pushes every step. Thinning past replay_full_steps makes the buffer span more steps,
     # and the ring then grows instead of dropping tokens a stored transition reads.
-    history = TokenHistory(cfg.replay_buffer_size // num_envs + memory.memory_steps, num_envs, memory.token_dim)
+    history = TokenHistory(cfg.replay_buffer_size // num_envs + lookback, num_envs, memory.token_dim, cfg.gru_hidden)
+    if cfg.gru_hidden:
+        return RecurrentReplayBuffer(cfg.replay_buffer_size, state_dim, history, memory, cfg.gru_burn_in,
+                                     cfg.gru_grad_steps, cfg.per_alpha, cfg.per_eps, device, max_span=cfg.n_step)
     return HistoryReplayBuffer(cfg.replay_buffer_size, state_dim, history, memory, cfg.per_alpha, cfg.per_eps, device,
                                max_span=cfg.n_step)

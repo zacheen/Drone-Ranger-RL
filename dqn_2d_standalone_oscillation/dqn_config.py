@@ -153,6 +153,14 @@ class DQNConfig:
     # attention weights do not depend on the count. 120 holds a full turn in place plus 180 deg more at the turn
     # rate's 4.6 deg a step, so a scan is still in memory when the drone settles on a heading.
     attention_memory: int = 120
+    # Size of a GRU state that absorbs every memory token of the episode, carried between decisions while acting,
+    # beside the attention over the last attention_memory tokens. 0 gives no GRU. Needs attention_memory >= 1,
+    # since a decision's newest token and the episode start are read from that window.
+    gru_hidden: int = 0
+    # Training rebuilds each sampled state's GRU state from the one stored while acting gru_burn_in steps earlier,
+    # or from the episode start when that is nearer, and back-propagates through the last gru_grad_steps of them.
+    gru_burn_in: int = 40
+    gru_grad_steps: int = 20
 
 
 def add_config_args(parser: argparse.ArgumentParser) -> None:

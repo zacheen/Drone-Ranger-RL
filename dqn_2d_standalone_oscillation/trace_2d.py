@@ -53,9 +53,10 @@ print(header)
 print("-" * len(header))
 
 prev_pos = env.pos[0].clone()
+policy = q_net.actor()
 for step in range(args.max_steps):
     with torch.no_grad():
-        action_idx = q_net(state).argmax(dim=-1)
+        action_idx = policy(state).argmax(dim=-1)
     actions_continuous = discrete_action_to_continuous(action_idx, device, cfg)
 
     obs_dict, reward, terminated, truncated, info = env.step(actions_continuous)

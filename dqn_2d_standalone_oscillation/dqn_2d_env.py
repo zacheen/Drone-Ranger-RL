@@ -207,6 +207,9 @@ class DroneNav2DEnv:
         self.action_hist = torch.zeros(num_envs, PREV_ACTION_DIM * cfg.action_history, device=device)
         if cfg.attention_memory < 0:
             raise ValueError(f"attention_memory must be >= 0, got {cfg.attention_memory}")
+        if cfg.gru_hidden < 0 or (cfg.gru_hidden and cfg.attention_memory < 1):
+            raise ValueError(f"gru_hidden must be >= 0 and needs attention_memory >= 1, got {cfg.gru_hidden} "
+                             f"and {cfg.attention_memory}")
         self.memory_steps = cfg.attention_memory
         self.token_dim = self.num_readings + self._extra_obs_dim() + PREV_ACTION_DIM + 1
         # Tokens of this episode's past steps, newest first, all zeros before the episode had them. They end the
@@ -489,8 +492,11 @@ class DroneNav2DEnv:
         """Keyword arguments QNetwork needs for this env's state beyond its size."""
         if not self.memory_steps:
             return {}
-        return {"memory": MemoryLayout(self.state_dim - self.memory_steps * self.token_dim, self.memory_steps,
-                                       self.token_dim)}
+        kwargs = {"memory": MemoryLayout(self.state_dim - self.memory_steps * self.token_dim, self.memory_steps,
+                                         self.token_dim)}
+        if self.cfg.gru_hidden:
+            kwargs["gru_hidden"] = self.cfg.gru_hidden
+        return kwargs
 
     def _current_obs(self, readings):
         """(state before the extra inputs and memory tokens, distance to target, distance readings)."""

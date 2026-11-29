@@ -38,6 +38,7 @@ q_net.eval()
 torch.manual_seed(args.seed)
 obs_dict, _ = env.reset()
 state = obs_dict["dqn_state"]
+policy = q_net.actor()
 init_dist = torch.norm(env.target - env.pos, dim=-1)
 outcome = [None] * n
 steps = torch.zeros(n, dtype=torch.long)
@@ -45,7 +46,7 @@ steps = torch.zeros(n, dtype=torch.long)
 # step() truncates every episode at env.max_steps, so this loop ends every first episode.
 for t in range(env.max_steps):
     with torch.no_grad():
-        action_idx = q_net(state).argmax(dim=-1)
+        action_idx = policy(state).argmax(dim=-1)
     obs_dict, _, terminated, truncated, _ = env.step(discrete_action_to_continuous(action_idx, device, cfg))
     state = obs_dict["dqn_state"]
     done = terminated | truncated

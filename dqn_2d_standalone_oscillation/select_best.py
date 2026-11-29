@@ -32,11 +32,12 @@ def first_episode_success(checkpoint, args, cfg, num_episodes, seed=VALIDATION_S
     torch.manual_seed(seed)
     obs, _ = env.reset()
     state = obs["dqn_state"]
+    policy = q_net.actor()
     open_ = torch.ones(num_episodes, dtype=torch.bool)
     reached = torch.zeros(num_episodes, dtype=torch.bool)
     for _ in range(env.max_steps):
         with torch.no_grad():
-            action_idx = q_net(state).argmax(dim=-1)
+            action_idx = policy(state).argmax(dim=-1)
         obs, _, terminated, truncated, info = env.step(discrete_action_to_continuous(action_idx, "cpu", cfg))
         state = info["reset_obs"]["dqn_state"]
         done = (terminated | truncated) & open_

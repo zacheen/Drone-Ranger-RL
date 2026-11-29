@@ -33,6 +33,7 @@ print(f"[DIAG2D] loaded checkpoint: {args.checkpoint}  "
 
 obs_dict, _ = env.reset()
 state = obs_dict["dqn_state"]
+policy = q_net.actor()
 
 n = args.num_envs
 cum_reward = torch.zeros(n)
@@ -41,7 +42,7 @@ episodes = []
 
 while len(episodes) < args.num_episodes:
     with torch.no_grad():
-        action_idx = q_net(state).argmax(dim=-1)
+        action_idx = policy(state).argmax(dim=-1)
     actions_continuous = discrete_action_to_continuous(action_idx, device, cfg)
     obs_dict, reward, terminated, truncated, info = env.step(actions_continuous)
     done = terminated | truncated

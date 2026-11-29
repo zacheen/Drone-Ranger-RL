@@ -35,6 +35,7 @@ print(f"[PLOT] loaded checkpoint: {args.checkpoint}  "
 fig, ax = plt.subplots(figsize=(7, 7))
 colors = plt.cm.tab10.colors
 
+policy = q_net.actor()  # restarts its GRU state at every reset
 for ep in range(args.num_episodes):
     obs_dict, _ = env.reset()
     state = obs_dict["dqn_state"]
@@ -49,7 +50,7 @@ for ep in range(args.num_episodes):
 
     for step in range(args.max_steps):
         with torch.no_grad():
-            action_idx = q_net(state).argmax(dim=-1)
+            action_idx = policy(state).argmax(dim=-1)
         actions_continuous = discrete_action_to_continuous(action_idx, device, cfg)
         obs_dict, reward, terminated, truncated, info = env.step(actions_continuous)
         state = obs_dict["dqn_state"]

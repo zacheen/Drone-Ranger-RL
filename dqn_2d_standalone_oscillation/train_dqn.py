@@ -150,6 +150,7 @@ def keep_if_best(ckpt_path):
 
 obs_dict, _ = env.reset()
 state = obs_dict["dqn_state"]
+actor = q_net.actor()
 
 episode_return = torch.zeros(args.num_envs, device=device)
 
@@ -164,7 +165,7 @@ for episode in range(args.num_episodes):
             group["lr"] = lr
     for step in range(args.max_steps_per_episode):
         with torch.no_grad():
-            q_values = q_net(state)
+            q_values = actor(state)
             greedy_action = q_values.argmax(dim=-1)
             action_idx = explorer.select(greedy_action, epsilon)
 
@@ -178,7 +179,7 @@ for episode in range(args.num_episodes):
         # bounds just cuts the episode off, so its target still bootstraps from next_state.
         terminal = terminated
 
-        token_step = replay_buffer.record_tokens(env.last_token)
+        token_step = actor.record(replay_buffer, env.last_token)
         if nstep is None:
             keep = ((step_in_episode <= cfg.replay_full_steps) | terminal
                     | (torch.rand(args.num_envs, device=device) < cfg.replay_late_fraction))
