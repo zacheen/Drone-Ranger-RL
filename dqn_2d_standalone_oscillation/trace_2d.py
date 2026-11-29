@@ -28,7 +28,7 @@ if args.seed is not None:
 
 device = "cpu"
 env = env_from_args(args, 1, cfg, device)
-q_net = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim).to(device)
+q_net = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim, **env.network_kwargs()).to(device)
 q_net.load_state_dict(torch.load(args.checkpoint, map_location=device))
 q_net.eval()
 print(f"[TRACE] loaded checkpoint: {args.checkpoint}  "

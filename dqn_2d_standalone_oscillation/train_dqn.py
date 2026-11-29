@@ -17,7 +17,6 @@ Lab simulation details) and the diagnosed issues it uncovered.
 import argparse
 import json
 import os
-import random
 import subprocess
 import sys
 import time
@@ -33,6 +32,7 @@ from dqn_action_space import NUM_TURNS, discrete_action_to_continuous, QNetwork
 from dqn_2d_env import OUTCOMES, add_env_args, env_from_args
 from exploration import HeldRandomExploration
 from nstep import NStepAccumulator
+from replay_buffer import make_replay_buffer
 from lr_schedule import scheduled_lr
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -61,89 +61,13 @@ device = "cuda:0" if torch.cuda.is_available() else "cpu"
 
 
 # ══════════════════════════════════════════════════════════
-# Experience replay
-# ══════════════════════════════════════════════════════════
-class ReplayBuffer:
-    """FIFO ring of preallocated CPU tensors holding the latest `capacity` transitions.
-
-    A deque of per-transition tuples cost about 1.2 KB per transition,
-    about 600 MB for a full 500k buffer, against about 200 bytes here.
-    """
-
-    def __init__(self, capacity, state_dim, alpha=0.0, eps=1e-3):
-        self.capacity = capacity
-        self.alpha = alpha
-        self.eps = eps
-        self.s = torch.zeros(capacity, state_dim)
-        self.a = torch.zeros(capacity, dtype=torch.long)
-        self.r = torch.zeros(capacity)
-        self.s_next = torch.zeros(capacity, state_dim)
-        self.done = torch.zeros(capacity)
-        self.discount = torch.zeros(capacity)  # gamma ** m per row, stays 0 unless an n-step push wrote it, so the one-step target must not read it
-        self.priority = torch.zeros(capacity)
-        self.max_priority = 1.0  # given to new transitions, so each is drawn at least about as often as any other
-        self.pos = 0  # next slot to write
-        self.size = 0
-
-    def push(self, s, a, r, s_next, done, discount=None):
-        """One row per env, written in env order, as consecutive appends to a deque would be."""
-        n = s.shape[0]
-        # Only the last `capacity` rows survive, as in a deque. Writing all of a larger batch would give
-        # index_put_ duplicate slots, whose result PyTorch leaves undefined.
-        first = max(n - self.capacity, 0)
-        slots = (self.pos + first + torch.arange(n - first)) % self.capacity
-        self.s[slots] = s[first:].cpu()
-        self.a[slots] = a[first:].cpu()
-        self.r[slots] = r[first:].cpu()
-        self.s_next[slots] = s_next[first:].cpu()
-        self.done[slots] = done[first:].cpu().float()
-        if discount is not None:
-            self.discount[slots] = discount[first:].cpu()
-        self.priority[slots] = self.max_priority
-        self.pos = (self.pos + n) % self.capacity
-        self.size = min(self.size + n, self.capacity)
-
-    def sample(self, batch_size):
-        # random.sample picks positions from the length alone, so drawing from range(size) and counting
-        # from the oldest slot selects the same transitions random.sample over a deque of them would.
-        oldest = (self.pos - self.size) % self.capacity
-        slots = (torch.tensor(random.sample(range(self.size), batch_size)) + oldest) % self.capacity
-        return (self.s[slots], self.a[slots].to(device), self.r[slots].to(device),
-                self.s_next[slots], self.done[slots].to(device), self.discount[slots].to(device))
-
-    def sample_prioritized(self, batch_size, beta):
-        """Draw slots with probability proportional to priority, with replacement.
-
-        Returns the batch, then the slots (for update_priorities) and importance-sampling weights whose largest over the buffer is 1."""
-        # Slots fill from 0 and wrap only once full, so the first `size` slots are exactly the stored ones.
-        stored = self.priority[:self.size].double()
-        # float64 because a float32 running sum near 5e5 cannot resolve priorities near per_eps ** per_alpha.
-        cum = torch.cumsum(stored, 0)
-        draws = torch.rand(batch_size, dtype=torch.float64) * cum[-1]
-        slots = torch.searchsorted(cum, draws, right=True).clamp_(max=self.size - 1)
-        # Scaling by the batch's own largest weight would leave the sampling bias in place even at beta 1.
-        weights = (self.priority[slots].double() / stored.min()) ** -beta
-        weights = weights.float().to(device)
-        return (self.s[slots], self.a[slots].to(device), self.r[slots].to(device),
-                self.s_next[slots], self.done[slots].to(device), self.discount[slots].to(device), slots, weights)
-
-    def update_priorities(self, slots, td_error):
-        # A slot drawn twice in one batch gets the same TD error both times, so duplicate writes agree.
-        p = (td_error.abs().cpu() + self.eps) ** self.alpha
-        self.priority[slots] = p
-        self.max_priority = max(self.max_priority, p.max().item())
-
-    def __len__(self):
-        return self.size
-
-
-# ══════════════════════════════════════════════════════════
 # Set up environment, network, optimizer
 # ══════════════════════════════════════════════════════════
 env = env_from_args(args, args.num_envs, cfg, device)
 
-q_net = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim).to(device)
-q_target = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim).to(device)
+net_kwargs = env.network_kwargs()
+q_net = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim, **net_kwargs).to(device)
+q_target = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim, **net_kwargs).to(device)
 if args.resume_from:
     q_net.load_state_dict(torch.load(args.resume_from, map_location=device))
     print(f"[DQN] resumed weights from {args.resume_from}")
@@ -161,7 +85,8 @@ if args.resume_optimizer_from:
     print(f"[DQN] resumed optimizer state from {args.resume_optimizer_from}")
 elif args.resume_from:
     print("[DQN] resumed weights but NOT optimizer state (no --resume_optimizer_from given) -- Adam's per-parameter momentum starts fresh this run")
-replay_buffer = ReplayBuffer(cfg.replay_buffer_size, env.state_dim, cfg.per_alpha, cfg.per_eps)
+replay_buffer = make_replay_buffer(cfg, env.state_dim, net_kwargs.get("memory"), args.num_envs, device)
+env_ids = torch.arange(args.num_envs, device=device)
 use_per = cfg.per_alpha > 0
 # None keeps the one-step path exactly as before, so n_step 1 trains bitwise unchanged.
 nstep = (NStepAccumulator(cfg.n_step, cfg.gamma, args.num_envs, env.state_dim, device)
@@ -253,12 +178,14 @@ for episode in range(args.num_episodes):
         # bounds just cuts the episode off, so its target still bootstraps from next_state.
         terminal = terminated
 
+        token_step = replay_buffer.record_tokens(env.last_token)
         if nstep is None:
             keep = ((step_in_episode <= cfg.replay_full_steps) | terminal
                     | (torch.rand(args.num_envs, device=device) < cfg.replay_late_fraction))
             if cfg.replay_keep_stopped:
                 keep |= action_idx < NUM_TURNS
-            replay_buffer.push(state[keep], action_idx[keep], reward[keep], next_state[keep], terminal[keep])
+            replay_buffer.push(state[keep], action_idx[keep], reward[keep], next_state[keep], terminal[keep],
+                               env_ids=env_ids[keep], step=token_step)
         else:
             # Windows are built from every raw step, and only the emitted n-step transitions are
             # subsampled, judged by the step their first transition was taken at.
@@ -268,7 +195,10 @@ for episode in range(args.num_episodes):
             keep = (start_n <= cfg.replay_full_steps) | term_n | late
             if cfg.replay_keep_stopped:
                 keep |= a_n < NUM_TURNS
-            replay_buffer.push(s_n[keep], a_n[keep], r_n[keep], s_next_n[keep], term_n[keep], disc_n[keep])
+            # Every emitted row ends at this step.
+            span = step_in_episode[env_i] - start_n + 1
+            replay_buffer.push(s_n[keep], a_n[keep], r_n[keep], s_next_n[keep], term_n[keep], disc_n[keep],
+                               env_ids=env_i[keep], step=token_step, span=span[keep])
 
         if done.any():
             outcomes = env.last_outcomes()

@@ -25,7 +25,7 @@ cfg: DQNConfig = config_from_args(args)
 
 device = "cpu"
 env = env_from_args(args, args.num_envs, cfg, device)
-q_net = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim).to(device)
+q_net = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim, **env.network_kwargs()).to(device)
 q_net.load_state_dict(torch.load(args.checkpoint, map_location=device))
 q_net.eval()
 print(f"[DIAG2D] loaded checkpoint: {args.checkpoint}  "

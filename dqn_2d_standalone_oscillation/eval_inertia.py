@@ -120,7 +120,7 @@ def main():
 
     ref_cfg = fixed(0.0, 0.0, 0, 1)
     probe = env_from_args(args, 1, ref_cfg, device)
-    q_net = QNetwork(state_dim=probe.state_dim, action_dim=base_cfg.num_actions, hidden_dim=base_cfg.hidden_dim)
+    q_net = QNetwork(state_dim=probe.state_dim, action_dim=base_cfg.num_actions, hidden_dim=base_cfg.hidden_dim, **probe.network_kwargs())
     q_net.load_state_dict(torch.load(args.checkpoint, map_location=device))
     q_net.eval()
 

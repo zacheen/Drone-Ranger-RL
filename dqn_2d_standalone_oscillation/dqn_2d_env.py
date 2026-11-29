@@ -49,6 +49,7 @@ import torch
 from dqn_config import DQNConfig, SPEED_FRACTIONS
 from camera_emulation import FAR_CLIP, TAN_HALF_FOV, camera_readings
 from obstacle_geometry import _nearest_surface, obstacle_sector_distances, obstacle_surface_distance
+from dqn_action_space import MemoryLayout
 
 DT = 0.1  # seconds per control step, 10 Hz instead of Isaac Lab's 50 Hz
 MAX_SENSE_RANGE = FAR_CLIP  # both distance modes cap at the cameras' far clip
@@ -142,12 +143,26 @@ class DroneNav2DEnv:
         if cfg.action_history < 0:
             raise ValueError(f"action_history must be >= 0, got {cfg.action_history}")
         self.state_dim = (self.num_readings + PREV_ACTION_DIM * (1 + cfg.action_history)
-                          + SIMILARITY_OBS_DIM + 2)
+                          + SIMILARITY_OBS_DIM + 2 + self._extra_obs_dim())
         # One-hot of the last turn (none, left, right) followed by a one-hot of the last speed,
         # all zeros on an episode's first step.
         self.prev_action = torch.zeros(num_envs, PREV_ACTION_DIM, device=device)
         # The cfg.action_history actions before prev_action, newest first, zeros before the episode had them.
         self.action_hist = torch.zeros(num_envs, PREV_ACTION_DIM * cfg.action_history, device=device)
+        if cfg.attention_memory < 0:
+            raise ValueError(f"attention_memory must be >= 0, got {cfg.attention_memory}")
+        self.memory_steps = cfg.attention_memory
+        self.token_dim = self.num_readings + self._extra_obs_dim() + PREV_ACTION_DIM + 1
+        # Tokens of this episode's past steps, newest first, all zeros before the episode had them. They end the
+        # state, after everything a subclass appends, so the current part is the state's first
+        # state_dim - memory_steps * token_dim inputs.
+        self.memory = torch.zeros(num_envs, self.memory_steps, self.token_dim, device=device)
+        # What the latest _get_obs() showed, which record_action() files with the action chosen from it.
+        self._features = torch.zeros(num_envs, self.token_dim - PREV_ACTION_DIM - 1, device=device)
+        # The token the latest record_action() pushed, kept after a reset clears memory, so train_dqn.py can
+        # file every step's token in the replay's TokenHistory.
+        self.last_token = torch.zeros(num_envs, self.token_dim, device=device)
+        self.state_dim += self.memory_steps * self.token_dim
         self.max_steps = int(EPISODE_LENGTH_S / DT)
 
         self.pos = torch.zeros(num_envs, 2, device=device)      # (N, 2) x,y
@@ -190,6 +205,7 @@ class DroneNav2DEnv:
         self.step_count[env_ids] = 0
         self.prev_action[env_ids] = 0.0
         self.action_hist[env_ids] = 0.0
+        self.memory[env_ids] = 0.0
         self.pose_hist_pos[env_ids] = self.pos[env_ids].unsqueeze(1)
         self.pose_hist_yaw[env_ids] = self.yaw[env_ids].unsqueeze(1)
         self.pose_similarity[env_ids] = 0.0
@@ -247,6 +263,32 @@ class DroneNav2DEnv:
     def _get_obs(self, readings=None):
         """readings (N, num_readings), when given, stands in for the distance readings, which are then
         neither computed nor clamped to sensor_min_range."""
+        state, dist, d = self._current_obs(readings)
+        extra = self._extra_obs()
+        state = torch.cat([state, extra], dim=-1)
+        if self.memory_steps:
+            self._features = torch.cat([d, extra], dim=-1)
+            state = torch.cat([state, self.memory.flatten(start_dim=1)], dim=-1)
+        return {"dqn_state": state}, dist
+
+    def _extra_obs_dim(self):
+        """Inputs a subclass appends to the state, which each memory token carries too. The base __init__ calls
+        it before a subclass's __init__ body runs, so an override may read only self.cfg."""
+        return 0
+
+    def _extra_obs(self):
+        """(N, _extra_obs_dim()) appended to the state after the base inputs."""
+        return torch.zeros(self.num_envs, 0, device=self.device)
+
+    def network_kwargs(self):
+        """Keyword arguments QNetwork needs for this env's state beyond its size."""
+        if not self.memory_steps:
+            return {}
+        return {"memory": MemoryLayout(self.state_dim - self.memory_steps * self.token_dim, self.memory_steps,
+                                       self.token_dim)}
+
+    def _current_obs(self, readings):
+        """(state before the extra inputs and memory tokens, distance to target, distance readings)."""
         rel = self.target - self.pos  # (N, 2) world-frame offset to target
         dist = torch.norm(rel, dim=-1)
         # Rotate the world-frame offset into the body frame to get dx, dy
@@ -278,13 +320,18 @@ class DroneNav2DEnv:
 
         state = torch.cat([d, self.prev_action, self.action_hist, self.pose_delta, dx.unsqueeze(-1),
                            dy.unsqueeze(-1)], dim=-1)
-        return {"dqn_state": state}, dist
+        return state, dist, d
 
     def record_action(self, action):
         """Store a copy of the action just chosen as prev_action, moving the one it replaces into
-        action_hist. Call once per decision."""
+        action_hist, and push the memory token of the step it was chosen at. Call once per decision,
+        before the next _get_obs()."""
         if self.action_hist.shape[1]:
             self.action_hist = torch.cat([self.prev_action, self.action_hist[:, :-PREV_ACTION_DIM]], dim=-1)
+        if self.memory_steps:
+            self.last_token = torch.cat([self._features, action, torch.ones(self.num_envs, 1, device=self.device)],
+                                        dim=-1)
+            self.memory = torch.cat([self.last_token.unsqueeze(1), self.memory[:, :-1]], dim=1)
         self.prev_action = action.clone()
 
     def _nearest_obstacle_points(self, obstacles):
@@ -539,9 +586,6 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
             raise ValueError("inertia ranges need 0 <= min <= max and inertia_substeps >= 1")
         if c.inertia_accel_max > 0 and c.inertia_accel_min == 0:
             raise ValueError("inertia_accel_min must be > 0 when an acceleration cap is set")
-        self.obs_velocity = bool(c.obs_velocity)
-        if self.obs_velocity:
-            self.state_dim += 2
         self.substeps = c.inertia_substeps
         self.max_delay = c.inertia_delay_max
         self._gen = torch.Generator()
@@ -569,13 +613,14 @@ class InertialDroneNav2DEnv(DroneNav2DEnv):
             self.cmd_buf[env_ids] = 0.0
             self._draw_dynamics(env_ids)
 
-    def _get_obs(self, readings=None):
-        obs, dist = super()._get_obs(readings)
-        if self.obs_velocity:
-            c, s = torch.cos(self.yaw), torch.sin(self.yaw)
-            body = torch.stack([self.vel[:, 0] * c + self.vel[:, 1] * s, -self.vel[:, 0] * s + self.vel[:, 1] * c], dim=-1)
-            obs = {"dqn_state": torch.cat([obs["dqn_state"], body], dim=-1)}
-        return obs, dist
+    def _extra_obs_dim(self):
+        return 2 if self.cfg.obs_velocity else 0
+
+    def _extra_obs(self):
+        if not self.cfg.obs_velocity:
+            return super()._extra_obs()
+        c, s = torch.cos(self.yaw), torch.sin(self.yaw)
+        return torch.stack([self.vel[:, 0] * c + self.vel[:, 1] * s, -self.vel[:, 0] * s + self.vel[:, 1] * c], dim=-1)
 
     def _surface_dist(self):
         if self.num_obstacles == 0:

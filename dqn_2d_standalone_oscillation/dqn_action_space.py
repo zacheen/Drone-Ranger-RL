@@ -27,6 +27,7 @@ forward-motion action with adaptive steering.
 """
 import functools
 import math
+from typing import NamedTuple
 
 import torch
 import torch.nn as nn
@@ -83,8 +84,71 @@ def discrete_action_to_continuous(action_idx: torch.Tensor, device, cfg: DQNConf
     return out
 
 
+MEMORY_EMBED = 8
+MEMORY_HEADS = 2
+
+
+class MemoryLayout(NamedTuple):
+    """How a state splits into its current part and the memory tokens that follow it."""
+    current_dim: int
+    memory_steps: int
+    token_dim: int
+
+    @staticmethod
+    def real_count(tokens):
+        """Real steps among (..., memory_steps, token_dim) tokens, read from the flag that ends each token."""
+        return tokens[..., -1].sum(dim=-1).round().long()
+
+
+def _lag_encoding(steps, dim):
+    """Fixed sinusoidal encoding of how many steps back a token is."""
+    lag = torch.arange(steps, dtype=torch.float32).unsqueeze(1)
+    freq = torch.exp(torch.arange(0, dim, 2, dtype=torch.float32) * (-math.log(10000.0) / dim))
+    enc = torch.zeros(steps, dim)
+    enc[:, 0::2] = torch.sin(lag * freq)
+    enc[:, 1::2] = torch.cos(lag * freq)
+    return enc
+
+
+class AttentionMemory(nn.Module):
+    """One pre-norm attention block in which the current part of the state queries the episode's past
+    tokens and returns a MEMORY_EMBED summary of them.
+
+    A learned null token can always be attended to, so the first step of an episode, with no past tokens,
+    is well defined."""
+
+    def __init__(self, current_dim, memory_steps, token_dim):
+        super().__init__()
+        e = MEMORY_EMBED
+        self.query_proj = nn.Linear(current_dim, e)
+        self.token_proj = nn.Linear(token_dim - 1, e)  # the last input of a token is its real-step flag
+        self.null_token = nn.Parameter(torch.zeros(1, 1, e))
+        self.register_buffer("lag_encoding", _lag_encoding(memory_steps, e), persistent=False)
+        self.attn_norm = nn.LayerNorm(e)
+        self.attn = nn.MultiheadAttention(e, MEMORY_HEADS, batch_first=True)
+        self.ffn_norm = nn.LayerNorm(e)
+        self.ffn = nn.Sequential(nn.Linear(e, 4 * e), nn.ReLU(), nn.Linear(4 * e, e))
+
+    def forward(self, current, tokens):
+        """(B, current_dim) current parts and (B, memory_steps, token_dim) tokens to (B, MEMORY_EMBED)."""
+        # Real tokens come first, so the slots past the longest past in the batch are all padding and skipped.
+        longest = int(tokens[..., -1].sum(dim=1).max().round().item())
+        tokens = tokens[:, :longest]
+        query = self.query_proj(current).unsqueeze(1)
+        keys = self.token_proj(tokens[..., :-1]) + self.lag_encoding[:longest]
+        keys = torch.cat([self.null_token.expand(len(current), -1, -1), keys], dim=1)
+        ignore = torch.cat([torch.zeros(len(current), 1, dtype=torch.bool, device=current.device),
+                            tokens[..., -1] < 0.5], dim=1)
+        kv = self.attn_norm(keys)
+        summary = query + self.attn(self.attn_norm(query), kv, kv, key_padding_mask=ignore, need_weights=False)[0]
+        summary = summary + self.ffn(self.ffn_norm(summary))
+        return summary.squeeze(1)
+
+
 class QNetwork(nn.Module):
-    def __init__(self, state_dim=None, action_dim=None, hidden_dim=None):
+    def __init__(self, state_dim=None, action_dim=None, hidden_dim=None, memory=None):
+        """memory, a MemoryLayout from the env's network_kwargs(), splits the state into
+        its current part and memory tokens read by an AttentionMemory. None gives the plain network."""
         super().__init__()
         cfg = DQNConfig()
         state_dim = state_dim if state_dim is not None else cfg.state_dim
@@ -92,6 +156,13 @@ class QNetwork(nn.Module):
         hidden_dim = hidden_dim if hidden_dim is not None else cfg.hidden_dim
         if action_dim != NUM_SPEEDS * NUM_TURNS:
             raise ValueError(f"the two-head network outputs {NUM_SPEEDS * NUM_TURNS} actions, got action_dim={action_dim}")
+        self.memory_layout = memory
+        if memory is not None:
+            current_dim, memory_steps, token_dim = MemoryLayout(*memory)
+            if current_dim + memory_steps * token_dim != state_dim:
+                raise ValueError(f"memory layout {memory} does not add up to state_dim {state_dim}")
+            self.attention = AttentionMemory(current_dim, memory_steps, token_dim)
+            state_dim = current_dim + MEMORY_EMBED
         self.fc1 = nn.Linear(state_dim, hidden_dim)
         self.fc2 = nn.Linear(hidden_dim, hidden_dim)
         # LayerNorm before each ReLU, as in Gallici et al., Simplifying Deep Temporal Difference Learning (ICLR 2025).
@@ -102,6 +173,13 @@ class QNetwork(nn.Module):
         self.turn_head = nn.Linear(hidden_dim, NUM_TURNS)
 
     def forward(self, x):
+        if self.memory_layout is not None:
+            current_dim, memory_steps, token_dim = self.memory_layout
+            lead = x.shape[:-1]
+            x = x.reshape(-1, x.shape[-1])
+            current = x[:, :current_dim]
+            tokens = x[:, current_dim:].reshape(-1, memory_steps, token_dim)
+            x = torch.cat([current, self.attention(current, tokens)], dim=-1).reshape(*lead, -1)
         x = F.relu(self.ln1(self.fc1(x)))
         x = F.relu(self.ln2(self.fc2(x)))
         # Q(s, speed, turn) = Q_speed + Q_turn, flattened to the action index order above.

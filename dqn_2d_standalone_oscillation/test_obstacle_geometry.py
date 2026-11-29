@@ -522,6 +522,51 @@ def test_action_history_in_state():
     print("  action history: the k actions before the previous one, newest first, cleared only for reset envs")
 
 
+def test_attention_memory_in_state():
+    from dqn_action_space import QNetwork
+    m = 4
+    for cls, extra in ((E.DroneNav2DEnv, {}), (E.InertialDroneNav2DEnv, dict(inertia_delay_max=4, obs_velocity=1))):
+        env = cls(2, DQNConfig(attention_memory=m, **extra), "cpu", num_obstacles=8)
+        plain = cls(2, DQNConfig(**extra), "cpu", num_obstacles=8)
+        r, t = env.num_readings, env.token_dim
+        assert t == r + (2 if extra else 0) + E.PREV_ACTION_DIM + 1
+        assert env.state_dim == plain.state_dim + m * t and plain.network_kwargs() == {}
+        current, steps, token_dim = env.network_kwargs()["memory"]
+        assert (current, steps, token_dim) == (plain.state_dim, m, t)
+        obs, _ = env.reset()
+        assert obs["dqn_state"].shape[1] == env.state_dim and (obs["dqn_state"][:, current:] == 0).all()
+        env.target[:] = env.pos + torch.tensor([4.0, 4.0])  # far enough that no env reaches it in 3 steps
+        env.obstacle_xy[:] = env.pos[:, None] + torch.tensor([0.0, 3.0])  # every obstacle 3 m away, so none crashes
+        env.yaw[:] = math.pi / 2  # facing the obstacles
+        shown = [env._get_obs()[0]["dqn_state"]]
+        actions = []
+        for idx in (torch.tensor([0, 4]), torch.tensor([1, 8]), torch.tensor([2, 9])):
+            env.obstacle_xy += torch.tensor([0.05, 0.0])  # crossing the view, so every step reads differently
+            obs, _, terminated, truncated, _ = env.step(discrete_action_to_continuous(idx, "cpu"))
+            assert not (terminated | truncated).any()
+            actions.append(env.prev_action.clone())
+            shown.append(obs["dqn_state"])
+        assert not torch.equal(shown[1][:, :r], shown[2][:, :r])
+        # one token per step taken, newest first, holding what that step's observation showed and the action chosen from it
+        tokens = obs["dqn_state"][:, current:].reshape(2, m, t)
+        for back in range(3):
+            seen = shown[2 - back]
+            feats = seen[:, :r] if not extra else torch.cat([seen[:, :r], seen[:, current - 2:current]], dim=-1)
+            assert torch.equal(tokens[:, back], torch.cat([feats, actions[2 - back], torch.ones(2, 1)], dim=-1))
+        assert (tokens[:, 3] == 0).all()
+        env._sample_positions(torch.tensor([0]))
+        fresh = env._get_obs()[0]["dqn_state"]
+        assert (fresh[0, current:] == 0).all() and torch.equal(fresh[1, current:], obs["dqn_state"][1, current:])
+        # padding slots, flagged 0, do not change the network's output whatever they hold
+        torch.manual_seed(0)
+        net = QNetwork(state_dim=env.state_dim, action_dim=env.cfg.num_actions, hidden_dim=16, **env.network_kwargs())
+        noisy = obs["dqn_state"].clone().reshape(2, -1)
+        noisy[:, current + 3 * t:current + 4 * t - 1] = 7.0
+        assert torch.allclose(net(obs["dqn_state"]), net(noisy), atol=1e-6)
+        assert net(torch.stack([obs["dqn_state"]] * 3)).shape == (3, 2, env.cfg.num_actions)
+    print("  attention memory: one token per step acted on, newest first, cleared only for reset envs")
+
+
 def test_pose_similarity_penalty():
     env = E.DroneNav2DEnv(3, DQNConfig(), "cpu")
     env.reset()
@@ -556,7 +601,8 @@ if __name__ == "__main__":
                  test_front_bins_tell_the_side, test_outcome_priority,
                  test_coords_mode_hand_checked, test_coords_mode_matches_geometry, test_coords_mode_rejects_sensor_clearance,
                  test_pre_reset_state_and_breakdown, test_reset_obs_starts_next_episode,
-                 test_prev_action_in_state, test_action_history_in_state, test_pose_similarity_penalty):
+                 test_prev_action_in_state, test_action_history_in_state, test_attention_memory_in_state,
+                 test_pose_similarity_penalty):
         print(test.__name__)
         test()
     print("all tests passed")

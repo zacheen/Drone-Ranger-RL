@@ -25,7 +25,7 @@ VALIDATION_SEED = 1000
 
 def first_episode_success(checkpoint, args, cfg, num_episodes, seed=VALIDATION_SEED):
     env = env_from_args(args, num_episodes, cfg, "cpu")
-    q_net = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim)
+    q_net = QNetwork(state_dim=env.state_dim, action_dim=cfg.num_actions, hidden_dim=cfg.hidden_dim, **env.network_kwargs())
     q_net.load_state_dict(torch.load(checkpoint, map_location="cpu"))
     q_net.eval()
     # Seeded after the network is built, as in eval_2d.py, so layouts depend on the seed and env options only.
