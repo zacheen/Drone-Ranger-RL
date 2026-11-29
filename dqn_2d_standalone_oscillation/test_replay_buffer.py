@@ -10,8 +10,12 @@ from replay_buffer import HistoryReplayBuffer, TokenHistory
 MEMORY = 120
 
 
-def _env(n, num_obstacles):
-    env = E.InertialDroneNav2DEnv(n, DQNConfig(attention_memory=MEMORY), "cpu", num_obstacles=num_obstacles)
+SPEEDS = (0.0, 1.0)  # 1 m/s as the attention line is judged
+
+
+def _env(n, num_obstacles, speed):
+    env = E.InertialDroneNav2DEnv(n, DQNConfig(attention_memory=MEMORY, obstacle_speed_max=speed), "cpu",
+                                  num_obstacles=num_obstacles)
     assert env.cfg.obs_velocity, "the tokens should carry the velocity input, as v8.1 trains with it"
     return env
 
@@ -19,15 +23,16 @@ def _env(n, num_obstacles):
 def test_replay_rebuilds_the_states():
     """Every stored state rebuilds to the state the env produced, across resets, thinning, stretches in which no
     transition is pushed, and a ring that wraps. The short ring has to grow to keep the tokens still read."""
-    for ring in (2000, 8):
-        history = _replay_round_trip(ring)
-        assert (history.capacity_steps > ring) == (ring == 8), (ring, history.capacity_steps)
+    for speed in SPEEDS:
+        for ring in (2000, 8):
+            history = _replay_round_trip(ring, speed)
+            assert (history.capacity_steps > ring) == (ring == 8), (ring, history.capacity_steps)
 
 
-def _replay_round_trip(ring):
+def _replay_round_trip(ring, speed):
     torch.manual_seed(1)
     n = 4
-    env = _env(n, num_obstacles=1)
+    env = _env(n, num_obstacles=3, speed=speed)  # one obstacle would be obstacle 0, which never moves
     layout = env.network_kwargs()["memory"]
     history = TokenHistory(ring, n, env.token_dim)
     buf = HistoryReplayBuffer(300, env.state_dim, history, layout)
@@ -52,7 +57,8 @@ def _replay_round_trip(ring):
     for k in slots.tolist():
         want_s, want_next = stored[k]
         assert torch.equal(s[k], want_s) and torch.equal(s_next[k], want_next), k
-    print(f"  replay, ring of {ring} steps grown to {history.capacity_steps}: all {buf.capacity} states rebuilt exactly")
+    print(f"  replay at up to {speed} m/s, ring of {ring} steps grown to {history.capacity_steps}: all {buf.capacity} "
+          f"states rebuilt exactly")
     return history
 
 
@@ -60,9 +66,14 @@ def test_nstep_replay_rebuilds_the_states():
     """3-step rows pushed as train_dqn.py pushes them rebuild exactly the s and s_next the accumulator emitted, and
     keep their discount, across shortened windows at episode ends, thinning, stretches with no push and a ring that
     has to grow."""
+    for speed in SPEEDS:
+        _nstep_round_trip(speed)
+
+
+def _nstep_round_trip(speed):
     torch.manual_seed(2)
     n, gamma = 4, 0.99
-    env = _env(n, num_obstacles=8)  # random flights crash often, so windows end short
+    env = _env(n, num_obstacles=8, speed=speed)  # random flights crash often, so windows end short
     history = TokenHistory(8, n, env.token_dim)
     buf = HistoryReplayBuffer(300, env.state_dim, history, env.network_kwargs()["memory"], max_span=3)
     acc = NStepAccumulator(3, gamma, n, env.state_dim, "cpu")
@@ -95,11 +106,12 @@ def test_nstep_replay_rebuilds_the_states():
         assert torch.equal(s[k], want_s) and torch.equal(s_next[k], want_next), k
         assert abs(float(buf.discount[k]) - want_disc) < 1e-6, k
     assert len(buf.sample(16)) == 6 and len(buf.sample_prioritized(16, 0.4)) == 8
-    print(f"  3-step replay, ring grown to {history.capacity_steps}: all {buf.capacity} states and discounts rebuilt")
+    print(f"  3-step replay at up to {speed} m/s, ring grown to {history.capacity_steps}: all {buf.capacity} states "
+          f"and discounts rebuilt")
 
 
 def test_layout_must_match_the_state():
-    env = _env(2, num_obstacles=3)
+    env = _env(2, num_obstacles=3, speed=0.0)
     layout = env.network_kwargs()["memory"]
     try:
         HistoryReplayBuffer(10, env.state_dim + 1, TokenHistory(8, 2, env.token_dim), layout)

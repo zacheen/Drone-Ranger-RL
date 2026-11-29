@@ -132,6 +132,13 @@ class DQNConfig:
     # action, so a checkpoint with another value does not load. v8 used 0, so a v8 checkpoint loads only with
     # --action_history 0.
     action_history: int = 3
+    # ── Moving obstacles. Each episode every active obstacle except obstacle 0, the one on the start-target
+    # segment, draws a speed uniform in [0, obstacle_speed_max] m/s and a uniform heading, and holds that
+    # velocity with no boundary, so it can leave the arena. 0 keeps every obstacle static. The draws come from
+    # a generator of their own seeded by obstacle_motion_seed, so turning motion on takes no draws from the
+    # global seed.
+    obstacle_speed_max: float = 0.0
+    obstacle_motion_seed: int = 23456
     # Past steps the attention memory of the Q network reads, newest first. A step's token is the readings and,
     # with obs_velocity, the body-frame velocity its action was chosen from, that action's one-hot and a 1 marking
     # a real step. 0 gives the plain network, and a checkpoint does not load across 0 and a count above 0. The
