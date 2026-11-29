@@ -135,8 +135,9 @@ class DQNConfig:
     # Past steps the attention memory of the Q network reads, newest first. A step's token is the readings and,
     # with obs_velocity, the body-frame velocity its action was chosen from, that action's one-hot and a 1 marking
     # a real step. 0 gives the plain network, and a checkpoint does not load across 0 and a count above 0. The
-    # attention weights do not depend on the count.
-    attention_memory: int = 0
+    # attention weights do not depend on the count. 120 holds a full turn in place plus 180 deg more at the turn
+    # rate's 4.6 deg a step, so a scan is still in memory when the drone settles on a heading.
+    attention_memory: int = 120
 
 
 def add_config_args(parser: argparse.ArgumentParser) -> None:

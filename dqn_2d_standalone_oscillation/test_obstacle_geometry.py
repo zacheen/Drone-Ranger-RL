@@ -21,9 +21,9 @@ from dqn_config import DQNConfig as _DQNConfig
 from dqn_action_space import discrete_action_to_continuous
 
 # These tests check the two-camera sensor of baseline_stop_v7.8 and readings with no near limit, and the state
-# layouts they assert have no action history, so they pin all three instead of taking the v8.1 defaults. A call
-# that passes one still overrides it.
-DQNConfig = functools.partial(_DQNConfig, camera_count=2, sensor_min_range=0.0, action_history=0)
+# layouts they assert have no action history and no attention memory, so they pin all four instead of taking the
+# defaults. A call that passes one still overrides it.
+DQNConfig = functools.partial(_DQNConfig, camera_count=2, sensor_min_range=0.0, action_history=0, attention_memory=0)
 
 HALF = math.radians(36.5)
 MAX_RANGE = 10.0
