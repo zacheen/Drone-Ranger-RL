@@ -132,13 +132,21 @@ class DQNConfig:
     # action, so a checkpoint with another value does not load. v8 used 0, so a v8 checkpoint loads only with
     # --action_history 0.
     action_history: int = 3
-    # ── Moving obstacles. Each episode every active obstacle except obstacle 0, the one on the start-target
-    # segment, draws a speed uniform in [0, obstacle_speed_max] m/s and a uniform heading, and holds that
-    # velocity with no boundary, so it can leave the arena. 0 keeps every obstacle static. The draws come from
-    # a generator of their own seeded by obstacle_motion_seed, so turning motion on takes no draws from the
-    # global seed.
+    # ── Moving obstacles. Each episode every active obstacle from static_obstacles on draws a speed uniform in
+    # [obstacle_speed_min, obstacle_speed_max] m/s and a uniform heading, and holds that velocity. In the box
+    # layout nothing bounds it, so it can leave the area, while the arena layout replaces it once it is behind
+    # a wall. obstacle_speed_max 0 keeps every obstacle static. The draws come from a generator of their own
+    # seeded by obstacle_motion_seed, so turning motion on takes no draws from the global seed.
     obstacle_speed_max: float = 0.0
+    obstacle_speed_min: float = 0.0
     obstacle_motion_seed: int = 23456
+    # Obstacles 0 to static_obstacles - 1 never move. Obstacle 0, the one on the start-target segment, is always
+    # among them.
+    static_obstacles: int = 1
+    # ── Obstacle layout. "box" scatters the obstacles over a 10 x 10 m box with no boundary. "arena" is the
+    # walled arena of dqn_2d_env.py, arena_width m wide, whose walls are seen and crashed into like obstacles.
+    obstacle_layout: str = "box"
+    arena_width: float = 9.0
 
 
 def add_config_args(parser: argparse.ArgumentParser) -> None:
