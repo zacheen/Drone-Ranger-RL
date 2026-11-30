@@ -39,7 +39,7 @@ I also tried `coords` mode, which feeds the coordinates of the nearest obstacle 
 
 ## Evaluation
 
-- A checkpoint is saved every 100 episodes, and the one with the highest success on the validation set (seed 1000, 1,000 layouts) is kept. Ties are broken on seed 2000.
+- A checkpoint is saved every 100 episodes and scored on the validation set (seed 1000, 1,000 layouts). Before `e007c32` the one with the highest success was kept, with ties broken on seed 2000. From `e007c32` on, the 3 highest validation scores with any ties and the last 3 checkpoints are rescored at the end of the stage on 10,000 layouts of seed 2000, and the highest of those is the best. Why is in "The attention line, 2d_att_v9".
 - The reported numbers come from 10,000 layouts of seed 777, which was never used to choose anything.
 - **best** is the success rate of the selected checkpoint and stands for what the training can reach.
 - **final** stands for stability. The larger the gap between best and final, the more the policy degraded late in training.
@@ -1023,9 +1023,26 @@ The hard group was not measured for v8 or v8.1.
 
 - ATT9_MOVE10's final is higher by 0.34, 0.32 and 0.37 by run and 0.36 in the mean, while its best is only 0.12 higher.
 - Relative lags tie again, 0.02 higher in mean final. Runs of 8 are 0.17 lower.
-- At 1 m/s the best checkpoint often scores below the final. Validation picks among late checkpoints that differ by less than its own noise, so the final is the measure here.
+- The best in the table was picked the old way, and at 1 m/s it often scores below the final.
 - Every run of every arm crashes in about 13% of episodes, and the other failures stay under 0.1% at every best checkpoint.
 - The hard group was not measured.
+
+**At 1 m/s the old choice often took a checkpoint whose validation score ran high by chance. With the two-stage choice the best sits near the final.**
+- Near 87% success one validation score of 1,000 episodes has a standard deviation of about 1.06 points, more than the true differences between late checkpoints, so the highest of the 30 scores is mostly one that ran high.
+- Over the 13 runs the chosen best scored on average 0.90 points higher on validation than on seed 777, while the last 3 checkpoints, which nothing selected, differed by only -0.12. The bias comes from the selection, not from seed 1000 being easier.
+- So the choice became the two-stage one described in "Evaluation". Applied to these runs, it changed the best of 11, and every new best is one of the last 3 checkpoints.
+
+| Arm | Runs | Old best | New best | Final |
+|---|---|---|---|---|
+| V81_MOVE10 | 3 | 86.94 | 86.81 | 86.78 |
+| ATT9_MOVE10 | 4 | 87.06 | 87.32 | 87.14 |
+| ATT9_RELPOS_MOVE10 | 3 | 86.46 | 87.15 | 87.16 |
+| ATT9_RELPOS_SEQ8_MOVE10 | 3 | 86.20 | 86.95 | 86.97 |
+
+- The runs whose old best had dropped furthest gain the most, RELPOS r1 by 1.11 and SEQ8 r1 by 1.95. Three runs come out lower than before, by at most 0.40 (SEQ8 r2), since 10,000 episodes of seed 2000 still carry about 0.34 points of noise.
+- The old best ranked V81_MOVE10 above RELPOS and SEQ8, the reverse of the final. The new best ranks the arms as the final does, with ATT9_MOVE10 0.50 above V81_MOVE10, except that ATT9_MOVE10 and RELPOS swap places. Those two tie, 0.02 apart in the final and 0.17 in the new best, where the old best had RELPOS 0.60 behind.
+- Crash rates were not rescored, so those in the per-run table belong to the old best. The rescore was an analysis only, and no chain's `s8_best.pt` or `eval_777.json` changed.
+- Runs from before and after `e007c32` pick the best differently, so their bests do not compare. Finals involve no selection and still do.
 
 **At 1 m/s the layouts leave room to escape. The drone is hit mostly from the side or behind, often while it waits near its start.** The best checkpoints of the 3 runs of V81_MOVE10 and ATT9_MOVE10 were replayed on the 10,000 layouts of seed 777, where every run meets the same layouts and the same obstacle motions.
 - An oracle that knows how every obstacle moves, travels in any direction at 1.0 to 1.4 m/s on a 0.1 m grid and turns and accelerates instantly reaches the target in all 10,000 layouts, with the environment's longest command delay of 0.4 s. Held still for the first 1 s, about as long as the drone takes to turn a quarter turn, it still reaches 98.54%, so the layouts leave room to escape. How many of them the drone could get through was not measured, since it flies only along its heading and turns at most 1.57 rad/s.
@@ -1183,4 +1200,4 @@ My current understanding has three parts.
    - Evaluate with the soft target network (Nikishin et al., 2018, and Anschel et al., *Averaged-DQN*, ICML 2017). The soft target is already a moving average of the online network's weights, so evaluating it can reduce the jumps between checkpoints. Training needs no change, only saving the target network as well.
    - Replace Q-value regression with classification over a histogram, the HL-Gauss loss (Farebrother et al., *Stop Regressing*, ICML 2024), to soften noisy targets and a shifting distribution. It adds two hyperparameters, the number of bins and sigma, so it comes last.
 7. Before moving to Isaac Lab, run baseline_stop_v7 in `camera` mode to confirm that emulated camera readings give the same results.
-8. Memory of past steps for maze-like layouts, first stacked recent inputs, then a GRU, and an attention encoder last. The state already carries the pose offset from 20 steps back as a summary. A 1-layer attention encoder over the last 20 actions would add 11% to 91% parameters for an embedding of 8 to 32, but 2 to 14 times the compute per forward pass, which matters on the CPU.
+8. Memory of past steps for maze-like layouts, first a GRU and then an attention encoder. The state already carries the pose offset from 20 steps back as a summary. A 1-layer attention encoder over the last 20 actions would add 11% to 91% parameters for an embedding of 8 to 32, but 2 to 14 times the compute per forward pass, which matters on the CPU.
