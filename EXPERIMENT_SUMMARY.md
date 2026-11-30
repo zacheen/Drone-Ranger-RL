@@ -988,21 +988,21 @@ The hard group was not measured for v8 or v8.1.
 
 ## The attention line, 2d_att_v9
 
-**2d_att_v9 is v8.1 plus attention over the last 120 steps of the episode.** Each step leaves a token holding that step's readings, body-frame velocity and action. The current step forms one query, which reads the tokens through 2 heads with an 8-dimensional embedding, and the result joins the network's input. 120 steps hold a full turn in place plus another 180 degrees. The user made it the attention line's own baseline on 2026-11-28, at `62ed67c` on branch `2d_att_v9`, tagged `2d_att_v9.0` and not merged into `dev_2d` or `main`. The replay stores each step's token once and rebuilds the 120-step windows when it samples, because storing whole states would take about 7.4 GB.
+**2d_att_v9 is v8.1 plus attention over the last 120 steps of the episode.** Each step leaves a token holding that step's readings, body-frame velocity and action. The current step forms one query, which reads the tokens through 2 heads with an 8-dimensional embedding, and the result joins the network's input. 120 steps hold a full turn in place plus another 180 degrees. The user made it the attention line's own baseline, at `62ed67c` on branch `2d_att_v9`, tagged `2d_att_v9.0` and not merged into `dev_2d` or `main`. The replay stores each step's token once and rebuilds the 120-step windows when it samples, because storing whole states would take about 7.4 GB.
 
 **The line exists for moving obstacles.** The user added attention to raise success with moving obstacles, so from 2026-11-29 the line is judged with obstacles moving at up to 1 m/s against `ATT9_MOVE10`, and static obstacles are checked only when a version is promoted. In each episode every obstacle except the one on the start-target segment draws a speed uniform between 0 and 1 m/s and a heading, and keeps them for the whole episode. The state does not show these velocities, so the network can only infer the motion from how the readings change from step to step.
 
-**With static obstacles 2d_att_v9 beats v8.1 in every run.** Each arm trained 8 obstacles directly for 3000 episodes, 3 runs.
+**With static obstacles 2d_att_v9 beats v8.1 in every run.** Each arm trained 8 obstacles directly for 3000 episodes.
 
-| Arm | Change | Final r1 / r2 / r3 | best | final | Crash rate at best | Time of the 8-obstacle stage on Kaggle |
+| Arm | Change | Final by run | best | final | Crash rate at best | Time of the 8-obstacle stage on Kaggle |
 |---|---|---|---|---|---|---|
-| V8_PROXTRUE_AH3 | v8.1 | 99.84 / 99.85 / 99.84 | 99.87 | 99.84 | 0.10 | 71 to 106 min |
-| V81_ATTN | 2d_att_v9 | 99.93 / 99.92 / 99.94 | 99.94 | 99.93 | 0.06 | 276 to 303 min |
+| V8_PROXTRUE_AH3 | v8.1 | 99.84 / 99.85 / 99.84 / 99.82 | 99.87 | 99.84 | 0.10 | 71 to 106 min |
+| V81_ATTN | 2d_att_v9 | 99.93 / 99.92 / 99.94 / 99.93 | 99.92 | 99.93 | 0.07 | 276 to 324 min |
 | ATT9_RELPOS | relative lags | 99.92 / 99.96 / 99.92 | 99.95 | 99.93 | 0.04 | 263 to 292 min |
 | ATT9_RELPOS_SEQ8 | relative lags and runs of 8 | 99.91 / 99.84 / 99.86 | 99.88 | 99.87 | 0.10 | 242 to 272 min |
 
-- 2d_att_v9's final is higher than v8.1's by 0.09, 0.07 and 0.10 by run, but it takes about 3 times as long to train on Kaggle.
-- V81_ATTN and ATT9_MOVE10 below each have a fourth run that only filled an idle core, and it is left out of the means.
+- 2d_att_v9's final is higher than v8.1's by 0.09, 0.07, 0.10 and 0.11 by run, but it takes about 3 times as long to train on Kaggle.
+- v8.1, V81_ATTN and ATT9_MOVE10 below each have a fourth run that first only filled an idle core. The fourth run counts in the means, and the differences by run pair runs with the same number.
 
 **Two ways of making attention cheaper each saved only about a tenth.**
 - `ATT9_RELPOS` adds the step lag after the key and value projections (Shaw et al., 2018), so each past step in a batch is encoded once and shared between s and s_next. It ties 2d_att_v9, -0.01, +0.04 and -0.02 by run, and ran about 10% faster in a kernel it shared with 2d_att_v9.
@@ -1016,15 +1016,23 @@ The hard group was not measured for v8 or v8.1.
 | r1 | 86.92 / 86.89 | 87.23 / 87.23 | 85.93 / 87.02 | 85.19 / 86.93 |
 | r2 | 86.93 / 86.65 | 86.67 / 86.97 | 86.31 / 87.09 | 87.38 / 87.05 |
 | r3 | 86.96 / 86.80 | 87.01 / 87.17 | 87.14 / 87.38 | 86.04 / 86.93 |
-| mean | 86.94 / 86.78 | 86.97 / 87.12 | 86.46 / 87.16 | 86.20 / 86.97 |
-| Crash rate at best | 13.05 | 13.02 | 13.50 | 13.78 |
+| r4 | - | 87.34 / 87.21 | - | - |
+| mean | 86.94 / 86.78 | 87.06 / 87.14 | 86.46 / 87.16 | 86.20 / 86.97 |
+| Crash rate at best | 13.05 | 12.93 | 13.50 | 13.78 |
 | Time of the 8-obstacle stage | 103 to 108 min | 260 to 282 min | 260 to 269 min | 227 to 264 min |
 
-- ATT9_MOVE10's final is higher by 0.34, 0.32 and 0.37 by run, while its best is about the same, 86.97 against 86.94.
-- Relative lags tie again, 0.04 higher in mean final. Runs of 8 are 0.15 lower.
+- ATT9_MOVE10's final is higher by 0.34, 0.32 and 0.37 by run and 0.36 in the mean, while its best is only 0.12 higher.
+- Relative lags tie again, 0.02 higher in mean final. Runs of 8 are 0.17 lower.
 - At 1 m/s the best checkpoint often scores below the final. Validation picks among late checkpoints that differ by less than its own noise, so the final is the measure here.
-- Every run of every arm crashes in about 13% of episodes, and the other failures stay under 0.1% at every best checkpoint. V81_MOVE10's three best checkpoints scored 86.92, 86.93 and 86.96. This looks like a ceiling of the task rather than of the network. One possible cause is that a single forward camera cannot see an obstacle approaching from the side or behind, and at up to 1 m/s such an obstacle can reach even a stopped drone. Whether the same layouts crash in every run, and whether those crashes can be avoided, has not been checked.
+- Every run of every arm crashes in about 13% of episodes, and the other failures stay under 0.1% at every best checkpoint.
 - The hard group was not measured.
+
+**The crashes at 1 m/s are not a limit of the task. The drone waits near its start and cannot see to the side or behind.** The best checkpoints of the 3 runs of V81_MOVE10 and ATT9_MOVE10 were replayed on the 10,000 layouts of seed 777, where every run meets the same layouts and the same obstacle motions.
+- An oracle that knows how every obstacle moves, travels in any direction at 1.0 to 1.4 m/s on a 0.1 m grid and turns and accelerates instantly reaches the target in all 10,000 layouts, with the environment's longest command delay of 0.4 s. Held still for the first 1 s, it still reaches 98.54%. So a drone that knew where the obstacles were going could avoid the crashes in all but at most about 1.5% of layouts.
+- The crashes look the same in both arms. 99.7% are a moving obstacle hitting the drone, and in 95% to 98% of them the obstacle closed the distance faster than the drone did. At contact the obstacle's centre lay outside the camera's 73 degree view in 81% to 90% of crashes, beside the drone in 55% to 58% and behind it in 27% to 32%. 12% to 14% of the obstacles that hit had never been in view.
+- The drone mostly waits. 55% to 58% of crashes happen within 1 m of the start, the drone moves slower than 0.05 m/s at contact in 35% to 37%, and the median crash comes about 3 s into the episode. The obstacles that hit are not fast, with a median speed of 0.74 m/s against the drone's top speed of 1.5 m/s.
+- The same layouts crash again and again. 625 layouts crash in all 6 runs. In the 34% of layouts where an obstacle would hit a drone left at its start within 15 s, the networks crash in 25% of episodes, against 6.8% in the other layouts.
+- So the networks learned to stop or turn in place near the start, while a single forward camera cannot see an obstacle coming from the side or behind and the state does not hold the obstacles' velocities. Attention's 120-step memory does not change this pattern.
 
 ## Isaac Lab training results
 
@@ -1150,7 +1158,7 @@ My current understanding has three parts.
 9. **The sensor is part of the narrow-gap problem.** Four sector readings carry no bearing, so the drone cannot tell a passable gap from a closed one until it is at the mouth. Two cameras of 5 bins each did better on narrow gaps, which is why they are in baseline_v6, but their overall final is not yet shown to be as good.
 10. **The stop baseline is the baseline.** baseline_stop_v7, with batch 128 and an exploration floor of 0.01, reaches 99.80% best and 99.36% final at 8 obstacles and stalls less often than the baselines without stop, so it replaced them (see "Why the stop action came back"). Its remaining failures are mostly stalls about 3.5 m from the target and fast crashes in gaps (see "Why baseline_stop_v7 looks the way it does").
 11. **From v7.2 to v7.8** the stop baseline gained a LayerNorm, progress paid from the drop in target distance, a learning-rate taper in each stage, 3-step returns, joint retunes of the progress weight and the proximity penalty, and late stopped transitions kept in the replay. The taper closed most of the gap between best and final that point 8 describes. v7.8 reaches 99.99% best and 99.97% final, with a hard-group final of 99.91%. **It meets about a fifth fewer gaps than the baselines without n-step returns, so part of that gain may come from flying around gaps**, which the user counts as good behaviour. v7.4 to v7.8 all passed the rule that a version from v7.3 on is no worse than the one before. v7.6 ties v7.5, v7.7 beats v7.6 by 0.02 in final, and v7.8 adds 0.01. Most of v7.7's failures were stalls until the timeout, while v7.8's best checkpoints failed 2 times over 3 runs and never by stalling.
-12. **Attention helps a little and costs a lot.** 2d_att_v9's final is about 0.09 above v8.1's with static obstacles and about 0.34 above with obstacles moving at up to 1 m/s, higher in every run, but it takes about 3 times as long to train. Two ways of sharing its work saved only 10% to 12%. At 1 m/s every network stops at about 87%, with about 13% of episodes ending in a crash (see "The attention line, 2d_att_v9").
+12. **Attention helps a little and costs a lot.** 2d_att_v9's final is about 0.09 above v8.1's with static obstacles and about 0.36 above with obstacles moving at up to 1 m/s, higher in every run, but it takes about 3 times as long to train. Two ways of sharing its work saved only 10% to 12%. At 1 m/s every network stops at about 87%. Almost all of the 13% of episodes that end in a crash are a moving obstacle hitting the drone, mostly from the side or behind and in more than half of them near the start, and an oracle that knows the obstacles' motion avoids nearly all of them (see "The attention line, 2d_att_v9").
 
 ## Limitations
 
@@ -1168,7 +1176,7 @@ My current understanding has three parts.
 
 1. Edit the weights of trained v7.6 checkpoints by hand on branch `v7.6.2`, as was done for STOP6. The LayerNorm couples every unit of a layer through its mean and variance, so the circuits go into new units appended to each layer rather than into units the network leaves silent. Reusing silent units changed the greedy action on 19% to 38% of states before any circuit fired, while appended units changed it on at most 1 state in 42,337.
 2. v7.8's best checkpoints have only 2 failures over 3 runs, one far timeout and one slow touch in a gap, and seed 777 can no longer separate smaller gains. The next major version is evaluated on a seed never used before with no checkpoint reselection.
-3. Attention now has a line of its own (see "The attention line, 2d_att_v9"). The next step is to check whether the crashes in about 13% of episodes at 1 m/s can be avoided, which decides how much room the line has left to gain.
+3. Attention now has a line of its own (see "The attention line, 2d_att_v9"). Nearly all of the crashes in about 13% of episodes at 1 m/s can be avoided, so the next step is to let the drone notice or keep away from obstacles beside and behind it, for example by seeing to the sides and rear or by a cost for standing still near a moving obstacle. Which of these to try is open.
 4. Check whether the stopped timeouts with the target behind the drone in STOP6 come from the narrower field of view, by replaying baseline_stop_v5 at the same stage.
 5. Separate the stop action from the long-episode package on narrow gaps, by running the hard group on V4LONGG99, which has the long-episode package without the stop.
 6. Try the remaining methods that bring final closer to best, if a later setup brings the late dips back. The LayerNorm became v7.2 and the learning-rate taper of v7.5 closed most of the gap, so these are what is left, in order of cost.
