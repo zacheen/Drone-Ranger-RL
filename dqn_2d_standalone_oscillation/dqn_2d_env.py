@@ -118,7 +118,14 @@ GROUND_TRUTH_SECTORS = tuple(
 SINGLE_CAMERA_SECTORS = tuple(
     (SENSOR_HALF_FOV * (2 * b + 1 - CAMERA_BINS) / CAMERA_BINS, SENSOR_HALF_FOV / CAMERA_BINS)
     for b in range(CAMERA_BINS))
-SECTORS_BY_CAMERA_COUNT = {1: SINGLE_CAMERA_SECTORS, 2: GROUND_TRUTH_SECTORS}
+# Five cameras 72 deg apart (camera_count 5), the heading's first so its bins equal camera_count 1's, then left,
+# right, rear left and rear right. Each 73 deg view overlaps its neighbours by 1 deg, so nothing within range goes
+# unseen. A 2D diagnostic of what the narrow view costs, with no counterpart on the drone or in Isaac.
+ALL_AROUND_OFFSETS = (0.0, 2 * math.pi / 5, -2 * math.pi / 5, 4 * math.pi / 5, -4 * math.pi / 5)
+ALL_AROUND_SECTORS = tuple(
+    (cam + SENSOR_HALF_FOV * (2 * b + 1 - CAMERA_BINS) / CAMERA_BINS, SENSOR_HALF_FOV / CAMERA_BINS)
+    for cam in ALL_AROUND_OFFSETS for b in range(CAMERA_BINS))
+SECTORS_BY_CAMERA_COUNT = {1: SINGLE_CAMERA_SECTORS, 2: GROUND_TRUTH_SECTORS, 5: ALL_AROUND_SECTORS}
 DISTANCE_MODES = ("ground_truth", "camera", "coords")
 DEFAULT_K_NEAREST = 3
 PREV_ACTION_DIM = 3 + len(SPEED_FRACTIONS)

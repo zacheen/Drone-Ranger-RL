@@ -77,7 +77,7 @@ def _behind_walls(n, k, gen):
 
 def test_walls_hide_what_is_behind_them():
     gen = torch.Generator().manual_seed(4)
-    for cameras in (1, 2):
+    for cameras in (1, 2, 5):
         n = 2000
         env = make_env(n, camera_count=cameras)
         env.pos[:] = (torch.rand(n, 2, generator=gen) * 2 - 1) * torch.tensor([HX - 0.3, HY - 0.3])
@@ -87,7 +87,36 @@ def test_walls_hide_what_is_behind_them():
         env.obstacle_xy[:, :8] = _behind_walls(n, 8, gen)
         hidden = env._get_obs()[0]["dqn_state"][:, :env.num_readings]
         assert torch.allclose(bare, hidden, atol=1e-5), (cameras, (bare - hidden).abs().max())
-    print("  obstacles behind a wall, corners included, change no reading with one camera or two")
+    print("  obstacles behind a wall, corners included, change no reading with one camera, two or five")
+
+
+def test_all_around_view():
+    gen = torch.Generator().manual_seed(5)
+    n = 2000
+    one, five = make_env(n, camera_count=1), make_env(n, camera_count=5)
+    assert five.num_readings == 5 * E.CAMERA_BINS
+    one.pos[:] = (torch.rand(n, 2, generator=gen) * 2 - 1) * torch.tensor([HX - 0.3, HY - 0.3])
+    one.yaw[:] = torch.rand(n, generator=gen) * 2 * math.pi - math.pi
+    five.pos[:], five.yaw[:], five.obstacle_xy[:] = one.pos, one.yaw, one.obstacle_xy
+    front = one._get_obs()[0]["dqn_state"][:, :one.num_readings]
+    assert torch.equal(front, five._get_obs()[0]["dqn_state"][:, :E.CAMERA_BINS])
+    # One obstacle at a random bearing, its surface 1.5 m from the drone and the walls 2 m or more away, is seen by
+    # the five cameras from any bearing, and by the single camera only within its half view.
+    for env in (one, five):
+        env.pos[:] = 0.0
+        env.obstacle_xy[:] = env._parked_xy
+    bearing = (torch.rand(n, generator=gen) * 2 - 1) * math.pi
+    rel = bearing - one.yaw
+    rel = torch.atan2(torch.sin(rel), torch.cos(rel))
+    for env in (one, five):
+        env.obstacle_xy[:, 0] = 2.0 * torch.stack([torch.cos(bearing), torch.sin(bearing)], dim=-1)
+    near_one = one._get_obs()[0]["dqn_state"][:, :one.num_readings].amin(dim=1)
+    near_five = five._get_obs()[0]["dqn_state"][:, :five.num_readings].amin(dim=1)
+    assert torch.allclose(near_five, torch.full_like(near_five, 1.5), atol=1e-4), near_five.max()
+    outside = rel.abs() > E.SENSOR_HALF_FOV + math.asin(R / 2.0) + 1e-3
+    assert outside.any() and (near_one[outside] > 1.9).all()
+    print("  five cameras keep the single camera's readings first and see an obstacle at any bearing, "
+          "which the single camera misses outside its view")
 
 
 def test_replacement():
@@ -170,7 +199,7 @@ def test_no_distance_limit_in_arena():
 
 if __name__ == "__main__":
     for test in (test_reset_layers, test_walls_seen_and_hit_with_no_obstacles, test_walls_hide_what_is_behind_them,
-                 test_replacement, test_obstacles_stay_inside_all_episode, test_rejects_bad_settings,
+                 test_all_around_view, test_replacement, test_obstacles_stay_inside_all_episode, test_rejects_bad_settings,
                  test_no_distance_limit_in_arena):
         print(test.__name__)
         test()
