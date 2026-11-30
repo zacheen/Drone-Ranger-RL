@@ -121,8 +121,9 @@ class DQNConfig:
     # so a checkpoint trained without it does not load.
     obs_velocity: int = 1
     # Depth cameras in ground_truth mode: 2 = two 73 deg cameras yawed +/-36.5 deg (146 deg, baseline_stop_v7.8),
-    # 1 = one 73 deg camera on the heading (a single OAK-D Lite). Each gives CAMERA_BINS readings, so 1 camera
-    # shrinks state_dim by 5 and a checkpoint trained with the other count does not load.
+    # 1 = one 73 deg camera on the heading (a single OAK-D Lite), 5 = five 73 deg cameras covering 360 deg, a 2D-only
+    # diagnostic. Each gives CAMERA_BINS readings, so 1 camera shrinks state_dim by 5 and a checkpoint trained with
+    # another count does not load.
     camera_count: int = 1
     # Readings closer than this (m) report this value, as a stereo camera cannot resolve depth that close
     # (OAK-D Lite: about 0.2 m at 400P with extended disparity, 0.4 m otherwise). 0 = no limit.
