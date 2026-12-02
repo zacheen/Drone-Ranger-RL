@@ -1051,6 +1051,61 @@ The hard group was not measured for v8 or v8.1.
 - The same layouts crash again and again. 625 layouts crash in all 6 runs. In the 34% of layouts where an obstacle would hit a drone left at its start within 15 s, the networks crash in 25% of episodes, against 6.8% in the other layouts.
 - So the networks learned to stop or turn in place near the start, while a single forward camera cannot see an obstacle coming from the side or behind and the state does not hold the obstacles' velocities. Attention's 120-step memory does not change this pattern.
 
+## The walled arena with moving obstacles
+
+**The attention line trains in a walled arena.** The old 10 x 10 m box had no boundary, so moving obstacles drifted away, and only 1.16 of its 7 free obstacles stood between start and target on average. The arena is 9 x 12 m inside four 0.2 m walls, which the readings see and which count as a crash.
+- Start and target lie at opposite ends, with a 4 m band between them holding 8 obstacles, one of them on the start-target line.
+- 3 obstacles stay still and 5 move at a constant 0.2 to 1 m/s in a random direction. One that has moved fully behind a wall is replaced by a moving one sliding out from a random point of a wall.
+- Each arm trains 8 obstacles from scratch for 3000 episodes and is scored on the 10,000 layouts of seed 777. These branches were cut before `e007c32`, so their best was picked the old way and the comparisons rest on the final.
+- Apart from the controls it reads against, this section covers only the arms and analyses that finished between the night of 2026-12-01 and the morning of 2026-12-02. Earlier arms in the arena are not written up yet.
+
+**The one-camera control is `ATT9_GRU_ARENA`, an 8-step attention beside a 64-unit GRU that reads the whole episode.** It is `1d38366` on `exp/2d-att9-arena-gru`. The 120-step attention `ATT9_ARENA` scored 80.88 best and 80.75 final, and the GRU beat it by 3.5 to 4.3 in every run. Each arm below changes one thing and is read against it by run.
+
+| Arm | Change | Final by run | best | final | Crash rate at best |
+|---|---|---|---|---|---|
+| ATT9_GRU_ARENA | control | 84.98 / 84.29 / 85.03 | 84.31 | 84.77 | 15.69 |
+| ATT9_GRU_ARENA_MOVEPROX_DIST | an extra proximity charge for moving obstacles only, within 1.0 m | 84.36 / 85.12 / 84.62 | 85.18 | 84.70 | 14.78 |
+| ATT9_GRU_ARENA_MOVEPROX_TTC | the same, over the obstacle's approach speed times 1 s | 84.01 / 85.04 / 85.46 | 84.97 | 84.84 | 15.00 |
+| ATT9_GRU_ARENA_NOCRASHPROX | no proximity charge on the crash step | 83.82 / 84.10 / 85.47 | 84.20 | 84.46 | 15.78 |
+| ATT9_GRU_ARENA_NOATTN | the GRU without the 8-step attention | 83.88 / 84.22 / 84.05 | 84.85 | 84.05 | 15.12 |
+| ATT9_GRU_ARENA_QINTER | a rank 1 speed-turn interaction in the Q head | 83.57 / 84.46 / 83.56 | 84.29 | 83.87 | 15.69 |
+
+**Charging for moving obstacles leaves the final where it was.**
+- The existing proximity charge is scaled by the distance moved, so a stopped drone pays none of it. Neither moving-obstacle charge is scaled, and neither applies on the crash step. Their finals by run are -0.62, +0.83 and -0.41 and -0.97, +0.75 and +0.43, level with the control. Their higher bests come mostly from the control's low best of 82.94 in run 2.
+- A replay of the GRU's best checkpoint found the crash-step proximity charge averaging 14.19 for hits at 0.3 m/s or more against 0.96 below it, which makes being hit while stopped cheaper. Without that charge runs 1 and 2 came out lower, by 1.16 and 0.19, so it stays.
+
+**The 8-step attention beside the GRU adds about 0.7 to the final.** Without it all runs are lower, by 1.10, 0.07 and 0.98, so it stays.
+
+**A speed-turn interaction in the Q head does not help.**
+- The Q head is Q = A(speed) + B(turn), so one turn's lead over another is the same at every speed and "turn left, but only at full speed" cannot be represented. QINTER adds U(speed)·W(turn), with the turn side starting at 0 so training starts from the same function.
+- Its finals by run are -1.41, +0.17 and -1.47, 0.90 lower on average. With 3 runs each that is a t of about 2.4 and a p of about 0.08, low but not settled. The added layers draw from the global generator before the environment resets, so its run i does not share layouts or exploration with the control's run i, and each difference by run carries the full noise between runs.
+- In replays of the 3 best checkpoints the share of crashes with a stop commanded at the last step fell from 53.9% to 50.9%, hits below 0.3 m/s from 62.2% to 56.1% and hits after a stop held 1 s or more from 24.7% to 18.1%. About as many more hits came while moving, so the obstacle crashes totalled 4701 against 4696. Of the about 1550 failing layouts per run, only about 600 fail in both arms.
+
+**The 360 deg control is `ATT9_GRU_ARENA_CAM5`, five 73 deg cameras 72 deg apart.** It is a 2D diagnostic with no counterpart on the drone or in Isaac. The user made the 360 deg view the default for new arena arms, to rule out what the camera cannot see and turn to the single camera later.
+
+| Arm | Change | Final by run | best | final | Crash rate at best |
+|---|---|---|---|---|---|
+| ATT9_GRU_ARENA_CAM5 | 360 deg control | 90.32 / 90.14 / 90.14 | 90.41 | 90.20 | 9.56 |
+| ATT9_GRU_ARENA_CAM5_GRUQ | the GRU state in the attention query | 90.29 / 90.67 / 89.73 | 90.71 | 90.23 | 9.27 |
+| ATT9_GRU_ARENA_CAM5_QINTER2 | a rank 2 interaction in the Q head | 90.06 / 89.98 / 89.65 | 90.12 | 89.90 | 9.88 |
+
+- GRUQ adds the GRU state, through a linear map that starts at 0, to the query, so which step the attention reads can depend on memory from before the 8-step window. Its finals by run are -0.03, +0.53 and -0.41, level.
+- Rank 2 fits any 4 x 3 table. Its finals by run are -0.26, -0.16 and -0.49, lower in every run but within the noise. The rank 1 head at 360 deg is running.
+
+**About half the crashes had an escape that one held action finds in hindsight.** For every crash of a best checkpoint, the whole batch of seed 777 was replayed 12 times, each holding one of the 12 actions from 1 s before contact for 1 s and then letting the policy fly on.
+- Each environment draws the replacements for departed obstacles from a generator of its own. With the shared generator 3% to 4% of the unforced environments changed outcome in every branch, which raised the best-of-12 rate from about 49% to 61%. With one generator per environment none changed.
+
+| | Crashes | Some action escapes | Hit below 0.3 m/s | Hit while moving | Stop alone |
+|---|---|---|---|---|---|
+| One camera, 3 runs, 1 s lead | 4727 | about 49% | 2956, about 30% escape | 1771, about 80% escape | 18% to 22% |
+| 360 deg, 3 runs, 1 s lead | 2971 | about 45% | 1822, about 29% escape | 1149, about 69% escape | 14% to 16% |
+| One camera run 1, 2 s lead and hold | 1521 | 79.2% | 911, 69.3% escape | 610, 93.9% escape | 50.1% |
+
+- The 360 deg view cuts both kinds of crash by a third or more. The escapable share of slow hits stays about the same, while that of moving hits falls from about 80% to 69%. With nothing out of view, about 45% of the crashes left could still be escaped, so they are not caused by what the camera cannot see.
+- With a 2 s lead a stop alone saves half the crashes, so most slow hits are a drone that moved into an obstacle's path in its last 2 s and stopped there.
+- The check knows when contact comes, and a held action also shifts when the drone crosses the obstacle's path. So an escape here is one found in hindsight, not one the policy could have foreseen.
+- Oracle arms at 360 deg are running to tell whether the policy cannot infer where obstacles go or cannot use that knowledge. One adds to the state the true body-frame velocity of the obstacle each reading measures, and the other only whether that obstacle moves.
+
 ## Isaac Lab training results
 
 The numbers in this section come from the Isaac Lab env in `isaac_nav`, not from 2D. Training used 64 parallel envs and seed 1 on T4 GPUs on Kaggle and Explorer, with 1 run per arm, plus an r2 of ISAAC_BASE_NOCUR on the laptop.
